@@ -58,6 +58,11 @@ public sealed class TranslationJobOptions
     /// <summary>Count work only; no API calls, no writes.</summary>
     public bool DryRun { get; init; }
 
+    /// <summary>
+    /// Terms (product and feature names) that are kept verbatim: protected like placeholders.
+    /// </summary>
+    public IReadOnlyList<string>? DoNotTranslateTerms { get; init; }
+
     /// <summary>Create a backup of each target file before its first write.</summary>
     public bool CreateBackups { get; init; } = true;
 }

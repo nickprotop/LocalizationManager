@@ -1,0 +1,152 @@
+// Copyright (c) 2025 Nikolaos Protopapas
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+
+using System;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using LocalizationManager.Core.Translation.Jobs;
+using Xunit;
+
+namespace LocalizationManager.Tests.UnitTests.Translation;
+
+public class PlaceholderProtectorTests
+{
+    private readonly PlaceholderProtector _p = new();
+
+    [Theory]
+    [InlineData("Hello %1$s, you have %2$d tasks", new[] { "%1$s", "%2$d" })]
+    [InlineData("Progress: %d%%", new[] { "%d", "%%" })]
+    [InlineData("%.1f km", new[] { "%.1f" })]
+    [InlineData("Hi %@", new[] { "%@" })]
+    [InlineData("Line one\nLine two", new[] { "\n" })]
+    [InlineData(@"Literal \n and \' escapes", new[] { @"\n", @"\'" })]
+    [InlineData("Tap <b>Start</b> now", new[] { "<b>", "</b>" })]
+    [InlineData("<a href=\"https://x.y\">link</a>", new[] { "<a href=\"https://x.y\">", "</a>" })]
+    [InlineData("Wait <xliff:g id=\"count\" example=\"3\">%1$d</xliff:g> min", new[] { "<xliff:g id=\"count\" example=\"3\">%1$d</xliff:g>" })]
+    [InlineData("Tom &amp; Jerry", new[] { "&amp;" })]
+    [InlineData("{0} of {1} and {name} {{count}} ${total}", new[] { "{0}", "{1}", "{name}", "{{count}}", "${total}" })]
+    [InlineData("50% off today", new string[0])]
+    public void FindTokens_DetectsPlaceholders(string text, string[] expected)
+    {
+        Assert.Equal(expected, _p.FindTokens(text).ToArray());
+    }
+
+    [Fact]
+    public void Protect_WrapsTokensInIgnoredTags_AndEscapesText()
+    {
+        var xml = _p.Protect("Rock & <b>%1$s</b>\n");
+        Assert.Equal("Rock &amp; <x>&lt;b&gt;</x><x>%1$s</x><x>&lt;/b&gt;</x><x>\n</x>", xml);
+    }
+
+    [Theory]
+    [InlineData("Hello %1$s, you have %2$d tasks")]
+    [InlineData("Tap <b>Start</b> & <i>go</i>\nnow 100%%")]
+    [InlineData("Wait <xliff:g id=\"count\">%1$d</xliff:g> min &amp; more")]
+    public void ProtectThenRestore_RoundTrips(string text)
+    {
+        Assert.Equal(text, _p.Restore(_p.Protect(text)));
+    }
+
+    [Fact]
+    public void Restore_ForeignMarkup_ReturnsNull()
+    {
+        Assert.Null(_p.Restore("Hallo <b>Welt</b>"));
+    }
+
+    [Fact]
+    public void Verify_SameTokensInAnyOrder_Passes()
+    {
+        Assert.Null(_p.Verify("%1$s sent %2$d files", "%2$d Dateien von %1$s gesendet"));
+    }
+
+    [Theory]
+    [InlineData("%1$s and %2$s", "%1$s und", "'%2$s' expected 1×, found 0×")]
+    [InlineData("%d tasks", "%d %d Aufgaben", "'%d' expected 1×, found 2×")]
+    [InlineData("Done", "Fertig %s", "unexpected '%s'")]
+    [InlineData("A\nB", "A B", "line break expected 1×, found 0×")]
+    public void Verify_ChangedTokens_ReportsReason(string source, string translation, string reason)
+    {
+        Assert.Contains(reason, _p.Verify(source, translation));
+    }
+
+    [Fact]
+    public void HasTranslatableContent_OnlyPlaceholders_IsFalse()
+    {
+        Assert.False(_p.HasTranslatableContent("%1$s / %2$s"));
+        Assert.False(_p.HasTranslatableContent("%d%%"));
+        Assert.True(_p.HasTranslatableContent("%d tasks"));
+    }
+}
+
+public class PlaceholderProtectionJobTests : IDisposable
+{
+    private readonly AndroidResFixture _res = new();
+
+    public void Dispose() => _res.Dispose();
+
+    private static TranslationJobOptions Options() => new()
+    {
+        SourceLanguage = "en",
+        TargetLanguages = new[] { "de" },
+        CreateBackups = false
+    };
+
+    private void WriteSource() => _res.Write("values", "strings.xml", """
+        <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+            <string name="greeting">Hello %1$s, you have %2$d tasks</string>
+            <string name="ratio">%1$d / %2$d</string>
+            <string name="percent">Done: %d%%</string>
+            <string name="lines">First line\nSecond line</string>
+        </resources>
+        """);
+
+    [Fact]
+    public async Task RunAsync_SendsProtectedXmlWithIgnoredTags()
+    {
+        WriteSource();
+        var handler = new FakeDeepLHandler();
+
+        var result = await new TranslationJobRunner(FakeDeepLHandler.CreateProvider(handler))
+            .RunAsync(new[] { _res.Set() }, Options());
+
+        var call = Assert.Single(handler.Calls);
+        Assert.Equal("xml", call.Get("tag_handling"));
+        Assert.Equal("x", call.Get("ignore_tags"));
+        Assert.Contains("Hello <x>%1$s</x>, you have <x>%2$d</x> tasks", call.Texts);
+        // "%1$d / %2$d" has nothing to translate: not sent, copied as is
+        Assert.DoesNotContain(call.Texts, t => t.Contains(" / "));
+        Assert.Equal(4, result.Languages[0].Translated);
+
+        var de = _res.Read("values-de", "strings.xml");
+        Assert.Contains("[DE]Hello %1$s, you have %2$d tasks", de);
+        Assert.Contains(">%1$d / %2$d<", de);
+        Assert.Contains("[DE]Done: %d%%", de);
+        Assert.Contains(@"[DE]First line\nSecond line", de);
+    }
+
+    [Fact]
+    public async Task RunAsync_TranslationLosesPlaceholder_IsReportedAndNotWritten()
+    {
+        WriteSource();
+        // Simulate a provider that drops the second placeholder and the line break
+        var handler = new FakeDeepLHandler
+        {
+            Translate = (text, target, _) => Regex.Replace(text, "<x>(%2\\$d|\n)</x>", "")
+        };
+
+        var result = await new TranslationJobRunner(FakeDeepLHandler.CreateProvider(handler))
+            .RunAsync(new[] { _res.Set() }, Options());
+
+        Assert.Equal(2, result.Failures.Count);
+        var greeting = result.Failures.Single(f => f.Key == "greeting");
+        Assert.Contains("'%2$d' expected 1×, found 0×", greeting.Reason);
+        Assert.Contains(result.Failures, f => f.Key == "lines" && f.Reason.Contains("line break"));
+        Assert.Equal(2, result.Languages[0].Failed);
+
+        var de = _res.Read("values-de", "strings.xml");
+        Assert.DoesNotContain("greeting", de);
+        Assert.DoesNotContain("name=\"lines\"", de);
+        Assert.Contains("percent", de);
+    }
+}

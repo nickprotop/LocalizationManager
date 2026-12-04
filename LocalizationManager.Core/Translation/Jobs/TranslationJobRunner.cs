@@ -24,6 +24,7 @@ public sealed class TranslationJobRunner
     private readonly TranslationCache? _cache;
     private readonly object _cacheLock = new();
     private readonly object _resultLock = new();
+    private PlaceholderProtector _protector = new();
 
     public TranslationJobRunner(ITranslationProvider provider, TranslationCache? cache = null)
     {
@@ -44,6 +45,7 @@ public sealed class TranslationJobRunner
         CancellationToken cancellationToken = default)
     {
         var result = new TranslationJobResult();
+        _protector = new PlaceholderProtector(options.DoNotTranslateTerms);
 
         // Read every source file once
         var sources = new List<(TranslationResourceSet Set, ResourceFile File)>();
@@ -145,8 +147,9 @@ public sealed class TranslationJobRunner
             }
             else
             {
-                summary.Requests += RequestCount(batch.Count);
-                summary.Characters += batch.Sum(u => (long)u.Request.SourceText.Length);
+                var apiUnits = batch.Where(u => u.NeedsApi).ToList();
+                summary.Requests += RequestCount(apiUnits.Count);
+                summary.Characters += apiUnits.Sum(u => (long)u.Request.SourceText.Length);
             }
 
             done += batch.Count;
@@ -262,20 +265,26 @@ public sealed class TranslationJobRunner
             }
         }
 
-        TranslationUnit CreateUnit(TargetState t, ResourceEntry entry, string? category, string sourceText) => new()
+        TranslationUnit CreateUnit(TargetState t, ResourceEntry entry, string? category, string sourceText)
         {
-            Target = t,
-            Source = entry,
-            PluralCategory = category,
-            SourceText = sourceText,
-            Request = new TranslationRequest
+            var protect = Features?.SupportsProtectedXml == true;
+            return new TranslationUnit
             {
+                Target = t,
+                Source = entry,
+                PluralCategory = category,
                 SourceText = sourceText,
-                SourceLanguage = options.SourceLanguage,
-                TargetLanguage = t.File.Language.Code,
-                TargetLanguageName = t.File.Language.Name
-            }
-        };
+                NeedsApi = _protector.HasTranslatableContent(sourceText),
+                Request = new TranslationRequest
+                {
+                    SourceText = protect ? _protector.Protect(sourceText) : sourceText,
+                    ProtectedXml = protect,
+                    SourceLanguage = options.SourceLanguage,
+                    TargetLanguage = t.File.Language.Code,
+                    TargetLanguageName = t.File.Language.Name
+                }
+            };
+        }
     }
 
     private static bool IsNonTranslatable(TargetState target, ResourceEntry entry)
@@ -394,7 +403,7 @@ public sealed class TranslationJobRunner
     private async Task TranslateBatchAsync(List<TranslationUnit> batch, LanguageSummary summary, CancellationToken cancellationToken)
     {
         var misses = new List<TranslationUnit>();
-        foreach (var unit in batch)
+        foreach (var unit in batch.Where(u => u.NeedsApi))
         {
             TranslationResponse? cached = null;
             var hit = false;
@@ -435,9 +444,38 @@ public sealed class TranslationJobRunner
 
     private void ApplyUnit(TranslationUnit unit, LanguageSummary summary, TranslationJobResult result)
     {
-        var text = unit.RawResult;
-        if (text == null)
+        string? text;
+        if (!unit.NeedsApi)
         {
+            // Only placeholders / numbers / punctuation: keep the source as is
+            text = unit.SourceText;
+        }
+        else if (unit.RawResult == null)
+        {
+            return;
+        }
+        else
+        {
+            text = unit.Request.ProtectedXml ? _protector.Restore(unit.RawResult) : unit.RawResult;
+        }
+
+        var problem = text == null
+            ? "markup around protected placeholders was changed by the provider"
+            : _protector.Verify(unit.SourceText, text);
+        if (problem != null)
+        {
+            summary.Failed++;
+            lock (_resultLock)
+            {
+                result.Failures.Add(new TranslationFailure(
+                    unit.Target.File.Language.Code,
+                    unit.Target.Set.Name,
+                    unit.Source.Key,
+                    unit.PluralCategory,
+                    unit.SourceText,
+                    text ?? unit.RawResult,
+                    problem));
+            }
             return;
         }
 
@@ -448,7 +486,7 @@ public sealed class TranslationJobRunner
         {
             entry.IsPlural = true;
             entry.PluralForms ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            entry.PluralForms[unit.PluralCategory] = text;
+            entry.PluralForms[unit.PluralCategory] = text!;
             entry.Value = entry.PluralForms.GetValueOrDefault("other") ?? entry.PluralForms.Values.First();
             entry.SourcePluralText = unit.Source.SourcePluralText;
         }
@@ -556,6 +594,7 @@ public sealed class TranslationJobRunner
         public string? PluralCategory { get; init; }
         public required string SourceText { get; init; }
         public required TranslationRequest Request { get; init; }
+        public bool NeedsApi { get; init; } = true;
         public string? RawResult { get; set; }
     }
 }
