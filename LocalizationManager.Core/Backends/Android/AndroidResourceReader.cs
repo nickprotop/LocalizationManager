@@ -129,7 +129,7 @@ public class AndroidResourceReader : IResourceReader
         if (string.IsNullOrEmpty(name))
             return null;
 
-        var value = UnescapeAndroidString(GetElementText(element));
+        var value = ReadValue(element);
 
         return new ResourceEntry
         {
@@ -155,7 +155,7 @@ public class AndroidResourceReader : IResourceReader
             var quantity = item.Attribute("quantity")?.Value;
             if (!string.IsNullOrEmpty(quantity))
             {
-                pluralForms[quantity] = UnescapeAndroidString(GetElementText(item));
+                pluralForms[quantity] = ReadValue(item);
             }
         }
 
@@ -199,7 +199,7 @@ public class AndroidResourceReader : IResourceReader
             yield return new ResourceEntry
             {
                 Key = $"{name}[{i}]",
-                Value = UnescapeAndroidString(GetElementText(items[i])),
+                Value = ReadValue(items[i]),
                 Comment = itemComment.Trim()
             };
         }
@@ -246,22 +246,12 @@ public class AndroidResourceReader : IResourceReader
     }
 
     /// <summary>
-    /// Unescapes Android string format.
+    /// Reads and unescapes an element's content. Content with child elements or CDATA is markup:
+    /// tags are kept verbatim and only the text between them is unescaped.
     /// </summary>
-    private static string UnescapeAndroidString(string value)
+    private static string ReadValue(XElement element)
     {
-        if (string.IsNullOrEmpty(value))
-            return value;
-
-        // CRITICAL: Backslash must be unescaped FIRST to avoid double-unescaping
-        return value
-            .Replace("\\\\", "\\")
-            .Replace("\\n", "\n")
-            .Replace("\\r", "\r")
-            .Replace("\\t", "\t")
-            .Replace("\\\"", "\"")
-            .Replace("\\'", "'")
-            .Replace("\\@", "@")
-            .Replace("\\?", "?");
+        var isMarkup = element.HasElements || element.Nodes().OfType<XCData>().Any();
+        return AndroidStringEscaper.Unescape(GetElementText(element), isMarkup);
     }
 }

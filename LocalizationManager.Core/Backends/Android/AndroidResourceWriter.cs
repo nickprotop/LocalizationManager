@@ -125,6 +125,11 @@ public partial class AndroidResourceWriter : IResourceWriter
             }
         }
 
+        if (root.Descendants().Any(e => e.Name.Namespace == AndroidStringEscaper.XliffNamespace))
+        {
+            root.Add(new XAttribute(XNamespace.Xmlns + "xliff", AndroidStringEscaper.XliffNamespace.NamespaceName));
+        }
+
         if (root.Descendants().Any(e => e.Attributes().Any(a => a.Name.Namespace == AndroidMarkers.ToolsNamespace)))
         {
             root.Add(new XAttribute(XNamespace.Xmlns + "tools", AndroidMarkers.ToolsNamespace.NamespaceName));
@@ -235,7 +240,7 @@ public partial class AndroidResourceWriter : IResourceWriter
     {
         var element = new XElement("string",
             new XAttribute("name", entry.Key),
-            new XText(EscapeAndroidString(entry.Value ?? "")));
+            AndroidStringEscaper.ToNodes(entry.Value ?? ""));
 
         AddAttributesFromMarkers(element, entry.Comment);
         root.Add(element);
@@ -277,7 +282,7 @@ public partial class AndroidResourceWriter : IResourceWriter
                 {
                     element.Add(new XElement("item",
                         new XAttribute("quantity", category),
-                        new XText(EscapeAndroidString(value))));
+                        AndroidStringEscaper.ToNodes(value)));
                 }
             }
         }
@@ -304,7 +309,7 @@ public partial class AndroidResourceWriter : IResourceWriter
 
         foreach (var item in items)
         {
-            element.Add(new XElement("item", new XText(EscapeAndroidString(item.Value ?? ""))));
+            element.Add(new XElement("item", AndroidStringEscaper.ToNodes(item.Value ?? "")));
         }
 
         root.Add(element);
@@ -357,24 +362,6 @@ public partial class AndroidResourceWriter : IResourceWriter
         return string.IsNullOrEmpty(result) ? null : result;
     }
 
-    /// <summary>
-    /// Escapes a string for Android XML format.
-    /// </summary>
-    private static string EscapeAndroidString(string value)
-    {
-        if (string.IsNullOrEmpty(value))
-            return value;
-
-        return value
-            .Replace("\\", "\\\\")
-            .Replace("'", "\\'")
-            .Replace("\"", "\\\"")
-            .Replace("\n", "\\n")
-            .Replace("\r", "\\r")
-            .Replace("\t", "\\t")
-            .Replace("@", "\\@")
-            .Replace("?", "\\?");
-    }
 
     /// <summary>
     /// Finds or creates the res folder.
