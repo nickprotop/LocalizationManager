@@ -49,7 +49,10 @@ public sealed class TranslationJobOptions
     /// <summary>How many target languages are translated at the same time.</summary>
     public int MaxParallelLanguages { get; init; } = 4;
 
-    /// <summary>Re-translate texts that already have a translation.</summary>
+    /// <summary>
+    /// Re-translate texts that already have a translation. When false (default), a run only fills
+    /// missing texts, so rerunning after an interruption resumes where it stopped.
+    /// </summary>
     public bool Overwrite { get; init; }
 
     /// <summary>Count work only; no API calls, no writes.</summary>

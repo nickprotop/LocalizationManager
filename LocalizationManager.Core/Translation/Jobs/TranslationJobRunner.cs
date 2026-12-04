@@ -134,6 +134,12 @@ public sealed class TranslationJobRunner
                 {
                     ApplyUnit(unit, summary, result);
                 }
+
+                // Save after every batch so an interrupted run keeps everything translated so far
+                foreach (var target in batch.Select(u => u.Target).Distinct().Where(t => t.Dirty))
+                {
+                    await SaveAsync(target, options, result);
+                }
             }
             else
             {
@@ -143,14 +149,6 @@ public sealed class TranslationJobRunner
 
             done += batch.Count;
             Report();
-        }
-
-        if (!options.DryRun)
-        {
-            foreach (var target in targets.Where(t => t.Dirty))
-            {
-                await SaveAsync(target, options, result);
-            }
         }
 
         void Report() => progress?.Report(new LanguageProgress(

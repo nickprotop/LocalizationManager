@@ -42,11 +42,11 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
         public string? TargetLanguages { get; set; }
 
         [CommandOption("--only-missing")]
-        [Description("Only translate keys with missing or empty values")]
+        [Description("Only translate missing or empty texts (this is the default; kept for compatibility)")]
         public bool OnlyMissing { get; set; }
 
         [CommandOption("--overwrite")]
-        [Description("Allow overwriting existing translations (use with KEY pattern)")]
+        [Description("Re-translate texts that already have a translation")]
         public bool Overwrite { get; set; }
 
         [CommandOption("--dry-run")]
@@ -94,11 +94,9 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
                 return 1;
             }
 
-            // Level 1 Safety Check: Require explicit intent
-            if (!settings.OnlyMissing && string.IsNullOrWhiteSpace(settings.KeyPattern))
+            if (settings.OnlyMissing && settings.Overwrite)
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] Translation requires explicit intent to prevent accidental overwrites.");
-                AnsiConsole.MarkupLine("Use [cyan]--only-missing[/] or specify a [cyan]KEY[/] pattern.");
+                AnsiConsole.MarkupLine("[red]Error:[/] --only-missing and --overwrite cannot be combined.");
                 return 1;
             }
 
@@ -139,7 +137,7 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
                 KeyFilter = BuildKeyFilter(settings.KeyPattern),
                 BatchSize = settings.BatchSize ?? config?.Translation?.BatchSize ?? 50,
                 MaxParallelLanguages = settings.Parallel ?? config?.Translation?.MaxParallelLanguages ?? 4,
-                Overwrite = !settings.OnlyMissing,
+                Overwrite = settings.Overwrite,
                 DryRun = settings.DryRun,
                 CreateBackups = !settings.NoBackup
             };
