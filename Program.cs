@@ -33,7 +33,7 @@ var app = new CommandApp();
 app.Configure(config =>
 {
     config.SetApplicationName("lrm");
-    config.SetApplicationVersion(Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.0.0");
+    config.SetApplicationVersion(LocalizationManager.Utils.VersionInfo.VersionText);
 
     // Propagate exceptions so we can handle them intelligently
     config.PropagateExceptions();

@@ -29,6 +29,7 @@ fi
 BUILD_MODE="standard"
 DEB_ARCH="amd64"
 DEB_VARIANT="both"
+ONLY_PLATFORM=""
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -48,6 +49,10 @@ while [[ $# -gt 0 ]]; do
             DEB_VARIANT="$2"
             shift 2
             ;;
+        --platform)
+            ONLY_PLATFORM="$2"
+            shift 2
+            ;;
         --help)
             echo "Usage: $0 [OPTIONS]"
             echo ""
@@ -57,6 +62,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --source            Build Debian source package for PPA"
             echo "  --arch ARCH         Architecture for --deb (amd64|arm64, default: amd64)"
             echo "  --variant VARIANT   Variant for --deb (lrm|lrm-standalone|both, default: both)"
+            echo "  --platform RID      Rebuild only one platform in publish/ (e.g. linux-x64)"
             echo "  --help              Show this help message"
             echo ""
             echo "EXAMPLES:"
@@ -65,6 +71,7 @@ while [[ $# -gt 0 ]]; do
             echo "  $0 --deb --arch arm64           # Build .deb packages for ARM64"
             echo "  $0 --deb --variant lrm          # Build only framework-dependent .deb"
             echo "  $0 --source                     # Build source package for PPA"
+            echo "  $0 --platform linux-x64         # Refresh only publish/linux-x64"
             exit 0
             ;;
         *)
@@ -122,7 +129,11 @@ get_size() {
 
 # Clean previous builds
 print_step "Cleaning previous builds..."
-rm -rf "$OUTPUT_DIR"
+if [ -n "$ONLY_PLATFORM" ]; then
+    rm -rf "${OUTPUT_DIR:?}/$ONLY_PLATFORM"
+else
+    rm -rf "$OUTPUT_DIR"
+fi
 rm -rf bin/Release
 rm -rf obj/Release
 print_success "Clean complete"
@@ -151,6 +162,14 @@ declare -a platforms=(
     "osx-x64"
     "osx-arm64"
 )
+
+if [ -n "$ONLY_PLATFORM" ]; then
+    if [[ ! " ${platforms[*]} " =~ " ${ONLY_PLATFORM} " ]]; then
+        print_error "Unknown platform: $ONLY_PLATFORM (one of: ${platforms[*]})"
+        exit 1
+    fi
+    platforms=("$ONLY_PLATFORM")
+fi
 
 # Build for each platform
 for platform in "${platforms[@]}"; do
@@ -184,6 +203,21 @@ for platform in "${platforms[@]}"; do
         exit 1
     fi
 done
+
+# Smoke test: the freshly built binary for this machine must report the .csproj version
+host_os=$(uname -s | tr '[:upper:]' '[:lower:]'); host_arch=$(uname -m)
+case "$host_os" in linux) host_os="linux" ;; darwin) host_os="osx" ;; *) host_os="" ;; esac
+case "$host_arch" in x86_64|amd64) host_arch="x64" ;; aarch64|arm64) host_arch="arm64" ;; *) host_arch="" ;; esac
+host_rid="${host_os}-${host_arch}"
+if [ -x "$OUTPUT_DIR/$host_rid/lrm" ]; then
+    built_version=$("$OUTPUT_DIR/$host_rid/lrm" --version 2>/dev/null | head -1)
+    if [[ "$built_version" == "$VERSION "* ]]; then
+        print_success "Verified $host_rid binary: lrm $built_version"
+    else
+        print_error "Built binary reports '$built_version', expected version $VERSION"
+        exit 1
+    fi
+fi
 
 echo ""
 print_step "Creating distribution archives..."
