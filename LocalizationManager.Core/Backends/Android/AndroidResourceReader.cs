@@ -130,23 +130,12 @@ public class AndroidResourceReader : IResourceReader
             return null;
 
         var value = UnescapeAndroidString(GetElementText(element));
-        var translatable = element.Attribute("translatable")?.Value;
-
-        string? comment = pendingComment;
-
-        // Add translatable marker if needed
-        if (translatable?.Equals("false", StringComparison.OrdinalIgnoreCase) == true)
-        {
-            comment = string.IsNullOrEmpty(comment)
-                ? TranslatableMarker
-                : $"{comment} | {TranslatableMarker}";
-        }
 
         return new ResourceEntry
         {
             Key = name,
             Value = value,
-            Comment = comment
+            Comment = AddAttributeMarkers(element, pendingComment)
         };
     }
 
@@ -183,7 +172,7 @@ public class AndroidResourceReader : IResourceReader
         {
             Key = name,
             Value = defaultValue,
-            Comment = pendingComment,
+            Comment = AddAttributeMarkers(element, pendingComment),
             IsPlural = true,
             PluralForms = pluralForms
         };
@@ -199,7 +188,7 @@ public class AndroidResourceReader : IResourceReader
             yield break;
 
         var items = element.Elements("item").ToList();
-        var marker = $"{StringArrayMarker}{name}]";
+        var marker = AddAttributeMarkers(element, $"{StringArrayMarker}{name}]")!;
 
         for (int i = 0; i < items.Count; i++)
         {
@@ -214,6 +203,25 @@ public class AndroidResourceReader : IResourceReader
                 Comment = itemComment.Trim()
             };
         }
+    }
+
+    /// <summary>
+    /// Appends markers for translatable="false" and tools:ignore so the writer can restore them.
+    /// </summary>
+    private static string? AddAttributeMarkers(XElement element, string? comment)
+    {
+        if (element.Attribute("translatable")?.Value.Equals("false", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            comment = AndroidMarkers.AppendMarker(comment, TranslatableMarker);
+        }
+
+        var toolsIgnore = element.Attribute(AndroidMarkers.ToolsNamespace + "ignore")?.Value;
+        if (!string.IsNullOrWhiteSpace(toolsIgnore))
+        {
+            comment = AndroidMarkers.AppendMarker(comment, $"{AndroidMarkers.ToolsIgnorePrefix}{toolsIgnore}]");
+        }
+
+        return comment;
     }
 
     /// <summary>

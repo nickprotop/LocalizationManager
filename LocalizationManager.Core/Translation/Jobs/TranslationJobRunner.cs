@@ -8,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using LocalizationManager.Core.Backends.Android;
 using LocalizationManager.Core.Backup;
 using LocalizationManager.Core.Models;
 
@@ -115,6 +116,7 @@ public sealed class TranslationJobRunner
             }
 
             targets.Add(target);
+            RemoveNonTranslatableCopies(target, summary, result);
             units.AddRange(BuildUnits(target, options, summary));
         }
 
@@ -149,6 +151,15 @@ public sealed class TranslationJobRunner
 
             done += batch.Count;
             Report();
+        }
+
+        // Targets changed without any translation (e.g. non-translatable copies removed)
+        if (!options.DryRun)
+        {
+            foreach (var target in targets.Where(t => t.Dirty))
+            {
+                await SaveAsync(target, options, result);
+            }
         }
 
         void Report() => progress?.Report(new LanguageProgress(
@@ -196,6 +207,12 @@ public sealed class TranslationJobRunner
         {
             if (options.KeyFilter != null && !options.KeyFilter(entry.Key))
             {
+                continue;
+            }
+
+            if (IsNonTranslatable(target, entry))
+            {
+                summary.NonTranslatable++;
                 continue;
             }
 
@@ -259,6 +276,45 @@ public sealed class TranslationJobRunner
                 TargetLanguageName = t.File.Language.Name
             }
         };
+    }
+
+    private static bool IsNonTranslatable(TargetState target, ResourceEntry entry)
+        => AndroidMarkers.IsNonTranslatable(entry, target.Source.Language.FilePath);
+
+    /// <summary>
+    /// Removes entries from the target that are marked non-translatable in the source
+    /// (Android lint reports them as errors in translated folders).
+    /// </summary>
+    private void RemoveNonTranslatableCopies(TargetState target, LanguageSummary summary, TranslationJobResult result)
+    {
+        var keys = target.Source.Entries
+            .Where(e => AndroidMarkers.IsNonTranslatable(e))
+            .Select(e => e.Key)
+            .ToHashSet();
+        if (keys.Count == 0)
+        {
+            return;
+        }
+
+        var removed = target.File.Entries.RemoveAll(e => keys.Contains(e.Key));
+        if (removed == 0)
+        {
+            return;
+        }
+
+        foreach (var key in keys)
+        {
+            target.ByKey.Remove(key);
+        }
+
+        target.Dirty = true;
+        target.File.IsModified = true;
+        summary.RemovedNonTranslatable += removed;
+        lock (_resultLock)
+        {
+            result.Warnings.Add(
+                $"{target.Set.Name} [{target.File.Language.Code}]: removed {removed} non-translatable entr{(removed == 1 ? "y" : "ies")} from the translation.");
+        }
     }
 
     /// <summary>

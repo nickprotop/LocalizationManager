@@ -105,6 +105,12 @@ public sealed class LanguageSummary
     public int Requests { get; set; }
     public long Characters { get; set; }
     public int FromCache { get; set; }
+
+    /// <summary>Source texts skipped because they are marked non-translatable.</summary>
+    public int NonTranslatable { get; set; }
+
+    /// <summary>Non-translatable entries removed from the target file.</summary>
+    public int RemovedNonTranslatable { get; set; }
 }
 
 /// <summary>

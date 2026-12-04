@@ -125,6 +125,11 @@ public partial class AndroidResourceWriter : IResourceWriter
             }
         }
 
+        if (root.Descendants().Any(e => e.Attributes().Any(a => a.Name.Namespace == AndroidMarkers.ToolsNamespace)))
+        {
+            root.Add(new XAttribute(XNamespace.Xmlns + "tools", AndroidMarkers.ToolsNamespace.NamespaceName));
+        }
+
         return doc;
     }
 
@@ -232,13 +237,25 @@ public partial class AndroidResourceWriter : IResourceWriter
             new XAttribute("name", entry.Key),
             new XText(EscapeAndroidString(entry.Value ?? "")));
 
-        // Add translatable="false" if marked
-        if (entry.Comment?.Contains(TranslatableMarker) == true)
+        AddAttributesFromMarkers(element, entry.Comment);
+        root.Add(element);
+    }
+
+    /// <summary>
+    /// Restores translatable="false" and tools:ignore from comment markers.
+    /// </summary>
+    private static void AddAttributesFromMarkers(XElement element, string? comment)
+    {
+        if (comment?.Contains(TranslatableMarker) == true)
         {
             element.Add(new XAttribute("translatable", "false"));
         }
 
-        root.Add(element);
+        var toolsIgnore = AndroidMarkers.GetToolsIgnore(comment);
+        if (!string.IsNullOrEmpty(toolsIgnore))
+        {
+            element.Add(new XAttribute(AndroidMarkers.ToolsNamespace + "ignore", toolsIgnore));
+        }
     }
 
     /// <summary>
@@ -248,6 +265,7 @@ public partial class AndroidResourceWriter : IResourceWriter
     {
         var element = new XElement("plurals",
             new XAttribute("name", entry.Key));
+        AddAttributesFromMarkers(element, entry.Comment);
 
         if (entry.PluralForms != null)
         {
@@ -282,6 +300,7 @@ public partial class AndroidResourceWriter : IResourceWriter
 
         var element = new XElement("string-array",
             new XAttribute("name", arrayName));
+        AddAttributesFromMarkers(element, firstComment);
 
         foreach (var item in items)
         {
@@ -321,8 +340,9 @@ public partial class AndroidResourceWriter : IResourceWriter
 
         var result = comment;
 
-        // Remove translatable marker
+        // Remove attribute markers
         result = result.Replace(TranslatableMarker, "").Trim();
+        result = AndroidMarkers.RemoveToolsIgnore(result).Trim();
 
         // Remove string-array markers
         var arrayMatch = StringArrayMarkerPattern().Match(result);
