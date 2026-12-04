@@ -86,6 +86,10 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
         [Description("Project context file (default: lrm-context.json next to lrm.json or in the resource path)")]
         public string? ContextFile { get; set; }
 
+        [CommandOption("--glossary-file <PATH>")]
+        [Description("Glossary file with doNotTranslate terms and per-language terms (default: lrm-glossary.json next to lrm.json or in the resource path)")]
+        public string? GlossaryFile { get; set; }
+
         [CommandOption("--no-backup")]
         [Description("Skip creating backups before translating")]
         public bool NoBackup { get; set; }
@@ -159,6 +163,11 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
                 return 1;
             }
 
+            var glossary = LoadGlossaryFile(settings);
+            var glossaryWarnings = new List<string>();
+            var glossaryIds = await PrepareGlossariesAsync(
+                glossary, provider, sourceLanguage, targetLanguages, settings.DryRun, glossaryWarnings, cancellationToken);
+
             var options = new TranslationJobOptions
             {
                 SourceLanguage = sourceLanguage,
@@ -171,13 +180,16 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
                 CreateBackups = !settings.NoBackup,
                 Formality = ResolveFormality(settings.Formality, config?.Translation?.Formality),
                 ContextMode = ParseContextMode(settings.ContextMode ?? config?.Translation?.ContextMode),
-                ContextFile = LoadContextFile(settings)
+                ContextFile = LoadContextFile(settings),
+                DoNotTranslateTerms = glossary?.DoNotTranslate,
+                GlossaryIds = glossaryIds
             };
 
             using var cache = settings.NoCache || settings.DryRun ? null : new TranslationCache();
             var runner = new TranslationJobRunner(provider, cache);
 
             var result = await RunWithProgressAsync(runner, sets, options, json, cancellationToken);
+            result.Warnings.InsertRange(0, glossaryWarnings);
 
             if (json)
             {
@@ -413,6 +425,72 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
         return Enum.TryParse<ContextMode>(value, ignoreCase: true, out var mode)
             ? mode
             : throw new ArgumentException($"Unknown context mode '{value}'. Use auto, always, file or off.");
+    }
+
+    private static GlossaryFile? LoadGlossaryFile(Settings settings)
+    {
+        var path = ResolveProjectFile(settings, settings.GlossaryFile ?? settings.LoadedConfiguration?.Translation?.GlossaryFile,
+            GlossaryFile.DefaultFileName);
+        return path == null ? null : GlossaryFile.Load(path);
+    }
+
+    /// <summary>
+    /// Creates (or reuses) a DeepL glossary for every target language that has terms.
+    /// Glossaries need an explicit source language; other providers ignore glossaries.
+    /// </summary>
+    internal static async Task<Dictionary<string, string>?> PrepareGlossariesAsync(
+        GlossaryFile? glossary,
+        ITranslationProvider provider,
+        string? sourceLanguage,
+        IReadOnlyList<string> targetLanguages,
+        bool dryRun,
+        List<string> warnings,
+        CancellationToken cancellationToken)
+    {
+        if (glossary == null || glossary.Terms.Count == 0)
+        {
+            return null;
+        }
+
+        if (provider is not Core.Translation.Providers.DeepLProvider deepl)
+        {
+            warnings.Add($"Glossary terms are only used with DeepL; provider '{provider.Name}' ignores them (doNotTranslate still applies).");
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(sourceLanguage))
+        {
+            warnings.Add("Glossary terms need a source language: set --source-language or DefaultLanguageCode in lrm.json.");
+            return null;
+        }
+
+        var ids = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var target in targetLanguages)
+        {
+            var terms = glossary.GetTerms(target);
+            if (terms == null)
+            {
+                continue;
+            }
+
+            if (dryRun)
+            {
+                warnings.Add($"Dry run: would use a DeepL glossary with {terms.Count} term(s) for {sourceLanguage} → {target}.");
+                continue;
+            }
+
+            try
+            {
+                var name = GlossaryFile.GlossaryName(sourceLanguage, target, terms);
+                ids[target] = await deepl.EnsureGlossaryAsync(name, sourceLanguage, target, terms, cancellationToken);
+            }
+            catch (TranslationException ex)
+            {
+                warnings.Add($"No glossary for {sourceLanguage} → {target}: {ex.Message}");
+            }
+        }
+
+        return ids;
     }
 
     private static TranslationContextFile? LoadContextFile(Settings settings)

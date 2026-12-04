@@ -140,6 +140,12 @@ public class TranslationConfiguration
     public Dictionary<string, string>? Formality { get; set; }
 
     /// <summary>
+    /// Project glossary file with "doNotTranslate" terms and per-language "terms" (DeepL glossary).
+    /// Relative paths are resolved against the lrm.json directory. Default: lrm-glossary.json if present.
+    /// </summary>
+    public string? GlossaryFile { get; set; }
+
+    /// <summary>
     /// Project context file (JSON with "project" and "keys", or plain text). Relative paths are
     /// resolved against the lrm.json directory. Default: lrm-context.json if present.
     /// </summary>

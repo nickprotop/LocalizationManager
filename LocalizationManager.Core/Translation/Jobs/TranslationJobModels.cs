@@ -117,6 +117,9 @@ public sealed class TranslationJobOptions
         return null;
     }
 
+    /// <summary>Provider glossary id per target language (DeepL).</summary>
+    public IReadOnlyDictionary<string, string>? GlossaryIds { get; init; }
+
     /// <summary>How context is attached to requests (default: Auto).</summary>
     public ContextMode ContextMode { get; init; } = ContextMode.Auto;
 
