@@ -155,12 +155,18 @@ app.Configure(config =>
         .WithExample(new[] { "list-languages", "--format", "json" });
 
     config.AddCommand<TranslateCommand>("translate")
-        .WithDescription("Translate resource keys using translation providers (Google, DeepL, LibreTranslate)")
+        .WithDescription("Translate missing texts with a translation provider (DeepL, Google, LLMs, ...). Batches requests, saves after every batch and resumes interrupted runs")
         .WithExample(new[] { "translate" })
-        .WithExample(new[] { "translate", "Welcome*" })
-        .WithExample(new[] { "translate", "--provider", "deepl", "--target-languages", "fr,de,es" })
-        .WithExample(new[] { "translate", "--only-missing", "--dry-run" })
+        .WithExample(new[] { "translate", "Welcome*", "--overwrite" })
+        .WithExample(new[] { "translate", "--provider", "deepl", "--target-languages", "el,de,es,fr" })
+        .WithExample(new[] { "translate", "--provider", "deepl", "--files", "*.xml", "--dry-run" })
+        .WithExample(new[] { "translate", "--provider", "deepl", "--formality", "less", "--context-file", "lrm-context.json" })
         .WithExample(new[] { "translate", "Error*", "--provider", "google", "--source-language", "en" });
+
+    config.AddCommand<UsageCommand>("usage")
+        .WithDescription("Show DeepL account usage (characters used and limit this billing period)")
+        .WithExample(new[] { "usage" })
+        .WithExample(new[] { "usage", "--format", "json" });
 
     config.AddCommand<ScanCommand>("scan")
         .WithDescription("Scan source code for localization key references and detect missing or unused keys")
