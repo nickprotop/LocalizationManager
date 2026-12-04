@@ -25,6 +25,7 @@ public sealed class TranslationJobRunner
     private readonly object _cacheLock = new();
     private readonly object _resultLock = new();
     private PlaceholderProtector _protector = new();
+    private List<string>? _warnings;
 
     public TranslationJobRunner(ITranslationProvider provider, TranslationCache? cache = null)
     {
@@ -46,6 +47,7 @@ public sealed class TranslationJobRunner
     {
         var result = new TranslationJobResult();
         _protector = new PlaceholderProtector(options.DoNotTranslateTerms);
+        _warnings = result.Warnings;
 
         // Read every source file once
         var sources = new List<(TranslationResourceSet Set, ResourceFile File)>();
@@ -229,7 +231,11 @@ public sealed class TranslationJobRunner
                     continue;
                 }
 
-                foreach (var category in GetTargetPluralCategories(forms, isPo))
+                var categories = GetTargetPluralCategories(forms, isPo, target.File.Language.Code);
+                DropUnusedQuantities(target, existing, categories);
+                WarnIfOneCoversZero(target, entry, forms, categories);
+
+                foreach (var category in categories)
                 {
                     var sourceText = forms.GetValueOrDefault(category) ?? forms.GetValueOrDefault("other") ?? forms.Values.First();
                     if (string.IsNullOrWhiteSpace(sourceText))
@@ -353,8 +359,67 @@ public sealed class TranslationJobRunner
         return forms;
     }
 
-    private static IEnumerable<string> GetTargetPluralCategories(Dictionary<string, string> sourceForms, bool isPo)
-        => sourceForms.Keys;
+    /// <summary>
+    /// The quantities the target language needs (CLDR). Unknown languages keep the source's
+    /// quantities; PO keeps its msgid/msgid_plural based forms.
+    /// </summary>
+    private static List<string> GetTargetPluralCategories(Dictionary<string, string> sourceForms, bool isPo, string targetLanguage)
+    {
+        var cldr = isPo ? null : PluralRules.GetCategories(targetLanguage);
+        var categories = cldr ?? (IEnumerable<string>)sourceForms.Keys;
+        return categories
+            .OrderBy(c => Array.IndexOf(PluralRules.CategoryOrder, c.ToLowerInvariant()))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Removes quantities the target language does not use (e.g. "few" in German).
+    /// </summary>
+    private static void DropUnusedQuantities(TargetState target, ResourceEntry? existing, List<string> categories)
+    {
+        if (existing?.PluralForms == null || PluralRules.GetCategories(target.File.Language.Code) == null)
+        {
+            return;
+        }
+
+        var unused = existing.PluralForms.Keys
+            .Where(k => !categories.Contains(k, StringComparer.OrdinalIgnoreCase))
+            .ToList();
+        foreach (var key in unused)
+        {
+            existing.PluralForms.Remove(key);
+        }
+
+        if (unused.Count > 0)
+        {
+            target.Dirty = true;
+            target.File.IsModified = true;
+        }
+    }
+
+    /// <summary>
+    /// In French (and others) "one" is also used for 0, so a source "one" text without a number
+    /// ("One task") would read wrong for zero. Reported as a warning; the text is still translated.
+    /// </summary>
+    private void WarnIfOneCoversZero(TargetState target, ResourceEntry entry, Dictionary<string, string> forms, List<string> categories)
+    {
+        var language = target.File.Language.Code;
+        if (!categories.Contains("one") || !PluralRules.OneCoversZero(language) ||
+            !forms.TryGetValue("one", out var one) || HasNumberPlaceholder(one) ||
+            !forms.TryGetValue("other", out var other) || !HasNumberPlaceholder(other))
+        {
+            return;
+        }
+
+        lock (_resultLock)
+        {
+            _warnings?.Add($"{target.Set.Name} [{language}] {entry.Key}: 'one' is also used for 0 in this language, " +
+                           $"but the source 'one' text has no number (\"{one}\").");
+        }
+    }
+
+    private bool HasNumberPlaceholder(string text)
+        => _protector.FindTokens(text).Any(t => t.StartsWith('%') && t != "%%" || t.StartsWith('{') || t.StartsWith("<xliff:g"));
 
     /// <summary>
     /// Splits units into request batches: units are grouped by request shape (context, flags) so each
