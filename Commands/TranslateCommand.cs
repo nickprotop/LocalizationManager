@@ -70,6 +70,10 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
         [Description("Target languages translated at the same time (default: 4 or Translation.MaxParallelLanguages)")]
         public int? Parallel { get; set; }
 
+        [CommandOption("--files <PATTERNS>")]
+        [Description("Android/iOS: resource files to translate, comma-separated names or globs (e.g. 'strings.xml,plurals.xml', '*.xml', 'all'). Default: the configured base file")]
+        public string? Files { get; set; }
+
         [CommandOption("--formality <VALUE>")]
         [Description("Formality for all target languages: less, more, default (DeepL). Overrides Translation.Formality")]
         public string? Formality { get; set; }
@@ -97,18 +101,35 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
             settings.LoadConfiguration();
             var config = settings.LoadedConfiguration;
 
-            var languages = settings.DiscoverLanguages();
-            if (languages.Count == 0)
+            List<TranslationResourceSet> sets;
+            List<LanguageInfo> languages;
+            if (!string.IsNullOrWhiteSpace(settings.Files))
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] No resource files found.");
-                return 1;
+                var backendName = settings.Backend ?? config?.ResourceFormat ?? DetectMultiFileBackend(settings);
+                sets = ResourceSetDiscovery.Discover(backendName, settings.GetResourcePath(), settings.Files, config?.DefaultLanguageCode);
+                if (sets.Count == 0)
+                {
+                    AnsiConsole.MarkupLine($"[red]Error:[/] No resource files match '{Markup.Escape(settings.Files)}'.");
+                    return 1;
+                }
+                languages = sets.SelectMany(s => s.Languages).ToList();
             }
-
-            var defaultLanguage = languages.FirstOrDefault(f => f.IsDefault);
-            if (defaultLanguage == null)
+            else
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] No default resource file found.");
-                return 1;
+                languages = settings.DiscoverLanguages();
+                if (languages.Count == 0)
+                {
+                    AnsiConsole.MarkupLine("[red]Error:[/] No resource files found.");
+                    return 1;
+                }
+
+                if (!languages.Any(f => f.IsDefault))
+                {
+                    AnsiConsole.MarkupLine("[red]Error:[/] No default resource file found.");
+                    return 1;
+                }
+
+                sets = new List<TranslationResourceSet> { TranslationResourceSet.Create(settings.GetBackend(), languages) };
             }
 
             if (settings.OnlyMissing && settings.Overwrite)
@@ -137,11 +158,6 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
                 ShowProviderNotConfiguredError(providerName);
                 return 1;
             }
-
-            var sets = new List<TranslationResourceSet>
-            {
-                TranslationResourceSet.Create(settings.GetBackend(), languages)
-            };
 
             var options = new TranslationJobOptions
             {
@@ -365,6 +381,26 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
         }
 
         return map;
+    }
+
+    /// <summary>
+    /// Auto-detection for --files: an Android res tree (also below a module or project root) or iOS .lproj folders.
+    /// </summary>
+    private static string DetectMultiFileBackend(Settings settings)
+    {
+        var path = settings.GetResourcePath();
+        var res = ResourceSetDiscovery.ResolveAndroidResPath(path);
+        if (System.IO.Directory.Exists(res) && System.IO.Directory.GetDirectories(res, "values*").Length > 0)
+        {
+            return "android";
+        }
+
+        if (System.IO.Directory.Exists(path) && System.IO.Directory.GetDirectories(path, "*.lproj").Length > 0)
+        {
+            return "ios";
+        }
+
+        throw new NotSupportedException("--files needs an Android res/ folder or iOS .lproj folders (use --backend to choose).");
     }
 
     internal static ContextMode ParseContextMode(string? value)

@@ -77,6 +77,19 @@ public class TranslateCommandIntegrationTests : IDisposable
     }
 
     [Fact]
+    public void Translate_FilesGlob_TranslatesEveryFile()
+    {
+        _res.Write("values", "strings.xml", "<resources>\n    <string name=\"a\">This is the first sample sentence</string>\n</resources>");
+        _res.Write("values", "extra.xml", "<resources>\n    <string name=\"b\">This is the second sample sentence</string>\n</resources>");
+        _res.Write("values-fr", "strings.xml", "<resources>\n</resources>");
+
+        Assert.Equal(0, Run("--files", "*.xml", "--source-language", "en"));
+
+        Assert.Contains("[FR]This is the first", _res.Read("values-fr", "strings.xml"));
+        Assert.Contains("[FR]This is the second", _res.Read("values-fr", "extra.xml"));
+    }
+
+    [Fact]
     public void Translate_UnknownContextMode_Fails()
     {
         _res.WriteStrings(1);
