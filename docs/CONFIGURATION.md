@@ -81,7 +81,7 @@ YourProject/
     "DefaultProvider": "google",
     "MaxRetries": 3,
     "TimeoutSeconds": 30,
-    "BatchSize": 10,
+    "BatchSize": 50,
     "UseSecureCredentialStore": false,
     "ApiKeys": {
       "Google": "your-google-api-key",
@@ -445,12 +445,20 @@ translations/
     "DefaultProvider": "google",
     "MaxRetries": 3,
     "TimeoutSeconds": 30,
-    "BatchSize": 10,
+    "BatchSize": 50,
+    "MaxParallelLanguages": 4,
+    "Formality": { "*": "less" },
+    "ContextMode": "auto",
+    "ContextFile": "lrm-context.json",
+    "GlossaryFile": "lrm-glossary.json",
     "UseSecureCredentialStore": false,
     "ApiKeys": {
       "Google": "your-api-key",
       "DeepL": "your-api-key",
       "LibreTranslate": "your-api-key"
+    },
+    "AIProviders": {
+      "DeepL": { "RateLimitPerMinute": 300 }
     }
   }
 }
@@ -463,7 +471,13 @@ translations/
 | `DefaultProvider` | string | `"google"` | Default translation provider: `google`, `deepl`, `libretranslate`, `ollama`, `openai`, `claude`, or `azureopenai` |
 | `MaxRetries` | int | `3` | Maximum retry attempts for failed translation requests |
 | `TimeoutSeconds` | int | `30` | Timeout in seconds for translation API requests |
-| `BatchSize` | int | `10` | Number of keys to translate in a single batch request |
+| `BatchSize` | int | `50` | Texts per request (DeepL maximum: 50). Target files are saved after every batch |
+| `MaxParallelLanguages` | int | `4` | Target languages translated at the same time |
+| `Formality` | object | `null` | Formality per target language: `less`, `more` or `default`; key `"*"` for all others. Sent to DeepL as `prefer_less`/`prefer_more`, so languages without formality support (e.g. Greek) still work |
+| `ContextMode` | string | `"auto"` | DeepL context: `auto` (short/commented/plural texts get their own request with key name, comment and file name), `always`, `file` (shared context only, maximum batching), `off` |
+| `ContextFile` | string | `null` | Context file: JSON `{ "project": "...", "keys": { "key": "note" } }` or plain text. Relative to lrm.json. Default: `lrm-context.json` if it exists |
+| `GlossaryFile` | string | `null` | Glossary: JSON `{ "doNotTranslate": [...], "terms": { "de": { "habit": "Gewohnheit" } } }`. Relative to lrm.json. Default: `lrm-glossary.json` if it exists |
+| `AIProviders.DeepL.RateLimitPerMinute` | int | `300` | DeepL requests per minute (each request carries up to 50 texts) |
 | `UseSecureCredentialStore` | bool | `false` | Enable encrypted credential storage for API keys |
 | `ApiKeys` | object | `null` | Translation provider API keys (see below) |
 
@@ -530,6 +544,8 @@ lrm config set-api-key --provider deepl --key "your-key"
 - **Get API key:** https://www.deepl.com/pro-api
 - **Languages:** 30+ languages
 - **Quality:** Highest (best-in-class translations)
+- **Supports:** batching (50 texts/request), placeholder protection, context, formality, glossaries, `lrm usage`.
+  See [TRANSLATION.md](TRANSLATION.md#large-translation-jobs-deepl-android)
 
 **LibreTranslate:**
 - **Provider name:** `libretranslate`
@@ -923,7 +939,7 @@ Customize scanning for a project with non-standard localization patterns.
     "DefaultProvider": "google",
     "MaxRetries": 3,
     "TimeoutSeconds": 30,
-    "BatchSize": 10,
+    "BatchSize": 50,
     "UseSecureCredentialStore": true
   },
   "Scanning": {

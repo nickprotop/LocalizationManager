@@ -167,10 +167,10 @@ lrm init --format android --languages es,fr,de
 lrm init --format ios --languages es,fr,de
 
 # Auto-translate your React/Vue/Angular app
-lrm translate --provider google --to fr,de,es,it,ja --path ./locales
+lrm translate --provider google --target-languages fr,de,es,it,ja --path ./locales
 
 # Auto-translate Android app
-lrm translate --provider google --to es,fr --path ./app/src/main/res
+lrm translate --provider deepl --target-languages es,fr --files all --path ./app/src/main/res
 ```
 
 ### Android Support
@@ -194,7 +194,12 @@ lrm translate --provider google --to es,fr --path ./app/src/main/res
   - **AI-powered**: OpenAI GPT, Anthropic Claude, Azure OpenAI, Ollama (local LLM)
   - **Free (no API key)**: Lingva (Google via proxy), MyMemory (5K chars/day)
   - Smart caching to reduce costs (30-day SQLite cache)
-  - Batch processing with rate limiting
+  - Batches of up to 50 texts per DeepL request, target languages in parallel, rate limiting per request
+  - Saves after every batch; rerunning resumes an interrupted run (only missing texts are translated)
+  - Per-language progress with characters sent and ETA; `--dry-run` cost estimate, `lrm usage` for DeepL quota
+  - Placeholders (`%1$s`, `{0}`, `<xliff:g>`, HTML, line breaks) protected and verified
+  - DeepL context (comments, key names, context file), per-language formality, glossary
+  - Android: skips `translatable="false"`, aapt-safe escaping, CLDR plural quantities, several files per run
   - Pattern matching for selective translation
   - Secure API key management (environment variables, encrypted store, or config file)
   - Customizable models, prompts, and endpoints for AI providers
@@ -375,23 +380,27 @@ lrm view "Button.*" --keys-only --format json
 # Search in translation values (find keys by their translations)
 lrm view "Not Found" --search-in values
 
-# Automatically translate missing values
-lrm translate --only-missing
+# Automatically translate missing values (rerun to resume an interrupted run)
+lrm translate
 
 # Translate using DeepL for highest quality
-lrm translate --only-missing --provider deepl --target-languages fr,de,es
+lrm translate --provider deepl --target-languages fr,de,es
 
 # Translate using OpenAI GPT (AI-powered)
-lrm translate --only-missing --provider openai --target-languages fr,de,es
+lrm translate --provider openai --target-languages fr,de,es
 
 # Translate using Ollama (local, private, no API key needed)
-lrm translate --only-missing --provider ollama --target-languages fr,de,es
+lrm translate --provider ollama --target-languages fr,de,es
 
 # Translate using Claude for nuanced translations
-lrm translate --only-missing --provider claude --target-languages fr,de,es
+lrm translate --provider claude --target-languages fr,de,es
 
-# Preview translations without saving
-lrm translate --dry-run
+# Re-translate existing values for some keys
+lrm translate "Welcome*" --overwrite
+
+# Estimate characters and requests per language (no API calls), check DeepL quota
+lrm translate --provider deepl --dry-run
+lrm usage
 
 # Check translation provider configuration
 lrm config list-providers
@@ -496,7 +505,8 @@ See [EXAMPLES.md](docs/EXAMPLES.md) for detailed usage scenarios and workflows.
 | `edit` | Launch interactive Terminal UI editor | N/A |
 | `web` 🆕 | Start web server with REST API and browser-based UI | N/A |
 | `list-languages` | List all detected language files | Table, JSON, Simple |
-| `translate` | Automatically translate keys using Google/DeepL/LibreTranslate | Table, JSON, Simple |
+| `translate` | Translate missing texts (DeepL, Google, Azure, LLMs, …): batched, saved per batch, resumable | Table, JSON, Simple |
+| `usage` | Show DeepL account usage (characters used / limit) | Table, JSON |
 | `config` | Manage translation provider API keys and configuration | N/A |
 | `chain` | Execute multiple commands sequentially in a single invocation | N/A |
 

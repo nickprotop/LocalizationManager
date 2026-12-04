@@ -8,7 +8,7 @@ lrm \- Linux-native CLI tool for managing .NET .resx localization files
 [\fICOMMAND OPTIONS\fR]
 .SH DESCRIPTION
 .B LRM
-(Localization Resource Manager) is a powerful, Linux-native command-line tool for managing .NET localization files (.resx and JSON formats) with an interactive Terminal UI.
+(Localization Resource Manager) is a command-line tool for managing localization files (.resx, JSON/i18next, Android strings.xml, iOS .strings/.stringsdict, PO, XLIFF) with an interactive Terminal UI. \fBlrm \-\-version\fR prints the version and the formats the binary supports.
 .PP
 Features include:
 .IP \(bu 2
@@ -374,24 +374,81 @@ Comma-separated resource class names
 .BR \-\-strict
 High-confidence static references only
 .SS translate
-Automatically translate keys using machine translation.
+Translate missing texts with a translation provider. Texts are sent in batches (up to 50 per
+DeepL request), target languages run in parallel, and each target file is saved after every
+batch. Existing translations are kept unless \fB\-\-overwrite\fR is given, so rerunning an
+interrupted command resumes where it stopped. Progress per language shows texts done/total,
+characters sent, requests and an ETA.
+.PP
+Placeholders (%1$s, %d, %%, {0}, <xliff:g>, inline HTML, line breaks) are protected and
+verified; translations that change them are listed and not written. Android strings marked
+translatable="false", tools:ignore="MissingTranslation" or stored in donottranslate.xml are
+skipped. Plurals get the CLDR quantities of the target language.
 .PP
 .B lrm translate
+[\fIKEY\fR]
 [\fB\-\-provider\fR \fIPROVIDER\fR]
 [\fB\-\-target\-languages\fR \fILANGS\fR]
-[\fB\-\-only\-missing\fR]
-[\fB\-\-keys\fR \fIKEYS\fR]
+[\fB\-\-files\fR \fIPATTERNS\fR]
+[\fB\-\-overwrite\fR]
 [\fB\-\-dry\-run\fR]
+[\fB\-\-formality\fR \fIVALUE\fR]
+[\fB\-\-context\-mode\fR \fIMODE\fR]
 [\fB\-\-no\-backup\fR]
 .TP
+.I KEY
+Optional key pattern with * wildcards; default: all keys
+.TP
 .BR \-\-provider " " \fIPROVIDER\fR
-Translation provider: google, deepl, libretranslate, azure, openai, claude, azureopenai, ollama
+Translation provider: google, deepl, libretranslate, azuretranslator, openai, claude, azureopenai, ollama, lingva, mymemory
+.TP
+.BR \-\-source\-language " " \fILANG\fR
+Source language code (default: DefaultLanguageCode from lrm.json, otherwise auto-detect)
 .TP
 .BR \-\-target\-languages " " \fILANGS\fR
-Comma-separated target language codes
+Comma-separated target language codes (default: all non-default languages). Missing Android/iOS
+target files are created
+.TP
+.BR \-\-overwrite
+Re-translate texts that already have a translation
 .TP
 .BR \-\-only\-missing
-Translate only missing values
+Translate only missing values (the default; kept for compatibility)
+.TP
+.BR \-\-dry\-run
+Count texts, characters and requests per language; no API calls, nothing saved
+.TP
+.BR \-\-files " " \fIPATTERNS\fR
+Android/iOS: files to translate, comma-separated names or globs (strings.xml,plurals.xml, *.xml, all)
+.TP
+.BR \-\-batch\-size " " \fISIZE\fR
+Texts per request (default 50, DeepL maximum)
+.TP
+.BR \-\-parallel " " \fIN\fR
+Target languages translated at the same time (default 4)
+.TP
+.BR \-\-formality " " \fIVALUE\fR
+less, more or default for all target languages (DeepL); overrides Translation.Formality
+.TP
+.BR \-\-context\-mode " " \fIMODE\fR
+auto (default), always, file or off: how much per-string context DeepL receives
+.TP
+.BR \-\-context\-file " " \fIPATH\fR
+Project context file (default: lrm\-context.json)
+.TP
+.BR \-\-glossary\-file " " \fIPATH\fR
+Glossary file with doNotTranslate terms and per-language terms (default: lrm\-glossary.json)
+.TP
+.BR \-\-no\-cache
+Disable the translation cache
+.TP
+.BR \-\-no\-backup
+Do not back up target files before the first write
+.SS usage
+Show DeepL account usage: characters used, limit and remaining in the current billing period.
+.PP
+.B lrm usage
+[\fB\-\-format\fR \fItable|json\fR]
 .SS config
 Manage translation provider configuration.
 .PP
@@ -809,7 +866,12 @@ Add a new key interactively:
 .B lrm add NewKey \-i
 .TP
 Translate missing values with Google:
-.B lrm translate \-\-only\-missing \-\-provider google \-\-target\-languages fr,de,es
+.B lrm translate \-\-provider google \-\-target\-languages fr,de,es
+.TP
+Estimate, then translate all files of an Android app with DeepL:
+.B lrm translate \-\-path app/src/main/res \-\-files all \-\-provider deepl \-\-dry\-run
+.br
+.B lrm translate \-\-path app/src/main/res \-\-files all \-\-provider deepl
 .TP
 Export to CSV:
 .B lrm export \-o translations.csv

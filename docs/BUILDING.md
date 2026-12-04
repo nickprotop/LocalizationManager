@@ -11,8 +11,16 @@ To build all platform targets with a single command:
 This will:
 1. Run all tests (must pass before building)
 2. Build for 6 platforms (Linux x64/ARM64, macOS x64/ARM64, Windows x64/ARM64)
-3. Create distribution archives
-4. Display build summary
+3. Check that the binary for this machine reports the `.csproj` version (`lrm --version`)
+4. Create distribution archives
+5. Display build summary
+
+To refresh a single platform (e.g. after pulling changes, so `publish/` never holds a stale binary):
+
+```bash
+./build.sh --platform linux-x64
+publish/linux-x64/lrm --version   # 0.7.17 (formats: resx, json (i18next), android, ios, po, xliff)
+```
 
 ## Build Output
 

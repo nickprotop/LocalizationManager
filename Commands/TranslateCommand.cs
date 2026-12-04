@@ -35,7 +35,7 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
         public string? KeyPattern { get; set; }
 
         [CommandOption("--provider <PROVIDER>")]
-        [Description("Translation provider (google, deepl, libretranslate, ollama, openai, claude, azureopenai). Default from config.")]
+        [Description("Translation provider (deepl, google, azuretranslator, libretranslate, openai, claude, azureopenai, ollama, lingva, mymemory). Default from config")]
         public string? Provider { get; set; }
 
         [CommandOption("--source-language <LANG>")]

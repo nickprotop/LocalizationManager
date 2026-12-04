@@ -13,7 +13,7 @@ _lrm_completions() {
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
     # Main commands
-    local commands="init convert validate stats view add update delete merge-duplicates export import edit translate config scan check chain list-languages add-language remove-language backup web cloud"
+    local commands="init convert validate stats view add update delete merge-duplicates export import edit translate usage config scan check chain list-languages add-language remove-language backup web cloud"
 
     # Global options
     local global_opts="--path -p --backend --help -h --version -v"
@@ -31,7 +31,8 @@ _lrm_completions() {
     local export_opts="--path -p --output -o --format --include-status --help -h"
     local import_opts="--path -p --overwrite --no-backup --help -h"
     local edit_opts="--path -p --source-path --no-backup --help -h"
-    local translate_opts="--path -p --provider --target-languages --batch-size --only-missing --overwrite --dry-run --no-cache --no-backup --source-language --format --config-file --help -h"
+    local translate_opts="--path -p --provider --target-languages --batch-size --parallel --files --formality --context-mode --context-file --glossary-file --only-missing --overwrite --dry-run --no-cache --no-backup --source-language --format --config-file --help -h"
+    local usage_opts="--provider --format --config-file --help -h"
     local config_opts="set-api-key get-api-key delete-api-key list-providers --help -h"
     local scan_opts="--path -p --source-path --file --exclude --strict --show-unused --show-missing --show-references --resource-classes --localization-methods --format --help -h"
     local check_opts="--path -p --source-path --exclude --strict --format --help -h"
@@ -80,7 +81,7 @@ _lrm_completions() {
     local format_opts="table json simple csv tui"
 
     # Translation providers
-    local provider_opts="google deepl libretranslate ollama openai claude azureopenai azuretranslator"
+    local provider_opts="google deepl libretranslate ollama openai claude azureopenai azuretranslator lingva mymemory"
 
     # Get the command and subcommand (first and second non-option words)
     local command=""
@@ -118,6 +119,14 @@ _lrm_completions() {
         --provider)
             # Complete translation providers
             COMPREPLY=( $(compgen -W "${provider_opts}" -- "${cur}") )
+            return 0
+            ;;
+        --context-mode)
+            COMPREPLY=( $(compgen -W "auto always file off" -- "${cur}") )
+            return 0
+            ;;
+        --formality)
+            COMPREPLY=( $(compgen -W "less more default" -- "${cur}") )
             return 0
             ;;
         --output|-o|--config-file)
@@ -298,6 +307,10 @@ _lrm_completions() {
             ;;
         edit)
             COMPREPLY=( $(compgen -W "${edit_opts}" -- "${cur}") )
+            ;;
+        usage)
+            COMPREPLY=( $(compgen -W "${usage_opts}" -- "${cur}") )
+            return 0
             ;;
         translate)
             COMPREPLY=( $(compgen -W "${translate_opts}" -- "${cur}") )

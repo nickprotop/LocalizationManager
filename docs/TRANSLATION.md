@@ -12,6 +12,7 @@ LocalizationManager supports automatic translation of resource keys using multip
 - [Translation Cache](#translation-cache)
 - [Troubleshooting](#troubleshooting)
 - [Plural Translation Support](#plural-translation-support)
+- [Large Translation Jobs (DeepL, Android)](#large-translation-jobs-deepl-android)
 
 ## Overview
 
@@ -22,11 +23,15 @@ The translation feature allows you to automatically translate resource keys from
 - **Multiple Providers**: Support for Google Cloud Translation, DeepL, LibreTranslate, Azure AI Translator, AI services (OpenAI, Claude, Ollama, Azure OpenAI), and free providers (Lingva, MyMemory)
 - **Flexible Configuration**: 3-tier priority for API keys (environment variables → secure store → config file)
 - **Smart Caching**: SQLite-based translation cache with 30-day expiration
-- **Rate Limiting**: Built-in rate limiting to protect against API quota exhaustion
-- **Batch Processing**: Efficient batch translation to minimize API calls
-- **Dry Run Mode**: Preview translations before applying them
+- **Rate Limiting**: Built-in rate limiting (counted per API request, not per text)
+- **Batch Processing**: Up to 50 texts per DeepL request; target languages run in parallel
+- **Saved As It Goes**: Results are written after every batch; a rerun resumes where it stopped
+- **Progress**: Per-language progress with texts done/total, characters sent and ETA
+- **Placeholder Protection**: `%1$s`, `%d`, `{0}`, `<xliff:g>`, inline HTML, line breaks are protected and verified
+- **Context, Formality, Glossary**: DeepL context from comments/key names/context file, per-language formality, project glossary
+- **Dry Run Mode**: Count texts, characters and requests per language before spending quota
 - **Pattern Matching**: Translate specific keys using wildcard patterns
-- **Only Missing**: Option to translate only missing or empty values
+- **Only Missing by Default**: Existing translations are kept unless `--overwrite` is given
 
 ## Supported Providers
 
@@ -54,14 +59,20 @@ The translation feature allows you to automatically translate resource keys from
 **Features**:
 - Highest quality translations
 - Supports 30+ languages
-- Preserves formatting
-- Glossary support (coming soon)
+- Batches up to 50 texts per request
+- Placeholder protection via `tag_handling=xml` with ignored `<x>` tags
+- `context` parameter (developer comments, key names, project context file)
+- Per-language formality (`Translation.Formality`)
+- Glossaries per language pair (`lrm-glossary.json`)
+- Account usage: `lrm usage`
 
 **Requirements**:
 - DeepL API account (Free or Pro)
-- API authentication key
+- API authentication key (store it with `lrm config set-api-key --provider deepl --key ...`;
+  it is kept encrypted and never printed in logs or errors)
 
-**Rate limits**: Configurable (default: 20 requests/minute for free tier)
+**Rate limits**: 300 requests/minute by default (`Translation.AIProviders.DeepL.RateLimitPerMinute`).
+Each request carries up to 50 texts; the DeepL SDK also retries HTTP 429 with backoff.
 
 ### LibreTranslate
 
@@ -362,7 +373,12 @@ Create or update `lrm.json` in your resource directory:
     "DefaultProvider": "google",
     "MaxRetries": 3,
     "TimeoutSeconds": 30,
-    "BatchSize": 10,
+    "BatchSize": 50,
+    "MaxParallelLanguages": 4,
+    "Formality": { "*": "less" },
+    "ContextMode": "auto",
+    "ContextFile": "lrm-context.json",
+    "GlossaryFile": "lrm-glossary.json",
     "UseSecureCredentialStore": false,
     "ApiKeys": {
       "Google": "your-google-api-key",
@@ -407,11 +423,21 @@ Create or update `lrm.json` in your resource directory:
       },
       "MyMemory": {
         "RateLimitPerMinute": 20
+      },
+      "DeepL": {
+        "RateLimitPerMinute": 300
       }
     }
   }
 }
 ```
+
+**Translation run settings**:
+- `BatchSize`: Texts per request (default 50, DeepL's maximum). Files are saved after every batch
+- `MaxParallelLanguages`: Target languages translated at the same time (default 4)
+- `Formality`: Formality per target language (`less`, `more`, `default`); `"*"` applies to all others. See [Formality](#formality)
+- `ContextMode`: `auto`, `always`, `file` or `off`. See [Context](#context)
+- `ContextFile` / `GlossaryFile`: Project files, relative to `lrm.json`. By default `lrm-context.json` and `lrm-glossary.json` are used when they exist next to `lrm.json` or in the resource path
 
 **AI Provider Settings Explained**:
 - `ApiUrl` (Ollama only): The endpoint URL for your Ollama instance
@@ -456,25 +482,43 @@ lrm translate [KEY] [OPTIONS]
 ```
 
 **Arguments**:
-- `KEY`: Optional key pattern with wildcard support (e.g., `Error*`, `Button_*`)
-  - **Required** unless `--only-missing` is used (safety feature)
+- `KEY`: Optional key pattern with wildcard support (e.g., `Error*`, `Button_*`). Default: all keys.
 
 **Options**:
 - `--provider <PROVIDER>`: Translation provider (google, deepl, libretranslate, azuretranslator, ollama, openai, claude, azureopenai, lingva, mymemory)
   - Default: From config or `google`
 - `--source-language <LANG>`: Source language code (e.g., `en`, `fr`, or `default`)
-  - Default: Uses default language file (auto-detect)
-  - The default language file (without language code suffix) is always used as source unless explicitly specified
+  - Default: `DefaultLanguageCode` from lrm.json, otherwise auto-detect
+  - Glossaries need an explicit source language
 - `--target-languages <LANGS>`: Comma-separated target languages (e.g., `fr,de,es`)
   - Default: All non-default languages found in resource files
-- `--only-missing`: Only translate keys with missing or empty values (safe)
-- `--overwrite`: Allow overwriting existing translations when using KEY pattern
-- `--dry-run`: Preview translations without saving
+  - Android/iOS: a requested language without a file yet (`values-el/`, `el.lproj/`) is created
+- `--overwrite`: Re-translate texts that already have a translation
+- `--only-missing`: Only translate missing or empty texts. This is the default; the flag is kept for compatibility (cannot be combined with `--overwrite`)
+- `--dry-run`: Count texts, characters and requests per language. No API calls, nothing saved, no API key needed
+- `--files <PATTERNS>`: Android/iOS: resource files to translate, comma-separated names or globs (`strings.xml,plurals.xml`, `*.xml`, `all`)
+- `--batch-size <SIZE>`: Texts per request (default: 50 or `Translation.BatchSize`; DeepL maximum is 50)
+- `--parallel <N>`: Target languages translated at the same time (default: 4 or `Translation.MaxParallelLanguages`)
+- `--formality <VALUE>`: `less`, `more` or `default` for all target languages (overrides `Translation.Formality`)
+- `--context-mode <MODE>`: `auto` (default), `always`, `file` or `off` (see [Context](#context))
+- `--context-file <PATH>`: Project context file (default: `lrm-context.json`)
+- `--glossary-file <PATH>`: Glossary file (default: `lrm-glossary.json`)
 - `--no-cache`: Disable translation cache
-- `--batch-size <SIZE>`: Batch size for processing (default: 10)
-- `-p, --path <PATH>`: Path to Resources folder
+- `--no-backup`: Skip the backup taken before a file is first written
+- `-p, --path <PATH>`: Path to Resources folder (Android: the `res/` folder, a module, or the project root)
 - `--config-file <PATH>`: Path to configuration file
-- `-f, --format <FORMAT>`: Output format (table, json, simple)
+- `-f, --format <FORMAT>`: Output format (table, json, simple). JSON prints a per-language summary and the list of failed texts
+
+**Exit codes**: `0` all texts translated and written; `1` errors, or texts that failed the placeholder check.
+
+### Usage Command
+
+```bash
+lrm usage [--provider deepl] [--format json]
+```
+
+Shows the DeepL account's character usage and limit for the current billing period. The API
+reports this for free; it does not use quota.
 
 ### Config Commands
 
@@ -522,73 +566,34 @@ List all translation providers and their configuration status.
 
 ## Translation Safety
 
-LocalizationManager includes two-level safety protection to prevent accidental overwrites of existing translations:
+Existing translations are never overwritten unless you ask for it:
 
-### Level 1: Execution Gate
-
-Translation requires explicit intent and will only execute when:
-- `--only-missing` flag is provided (translates only missing/empty keys), OR
-- A KEY pattern is provided (translates specific keys)
-
-Without either, the command will show an error:
+- By default only missing or empty texts are translated. Rerunning the same command after an
+  interruption (Ctrl+C, crash, quota exhausted) therefore resumes where it stopped.
+- `--overwrite` re-translates texts that already have a translation.
+- Files are written after every batch (temporary file + rename, so a file is never half
+  written). A backup of each target file is taken before its first write (`--no-backup` to skip).
+- Texts whose placeholders were changed by the provider are listed and not written.
+- `--dry-run` shows what would be sent without calling the API.
 
 ```bash
-# This will show an error
+# Translate everything that is missing (safe; also resumes an interrupted run)
 lrm translate --target-languages es
 
-# These are valid
-lrm translate --only-missing --target-languages es
-lrm translate Welcome* --target-languages es
+# Re-translate specific keys
+lrm translate "Welcome*" --target-languages es --overwrite
 ```
 
-### Level 2: Overwrite Protection
-
-When using a KEY pattern that matches existing translations:
-- You'll be prompted for confirmation before overwriting
-- Use `--overwrite` flag to skip the confirmation prompt
-- Use `--only-missing` to safely skip existing translations
-
-```bash
-# Will prompt if Welcome* keys already have translations
-lrm translate Welcome* --target-languages es
-
-# Skip prompt with --overwrite
-lrm translate Welcome* --target-languages es --overwrite
-
-# Safe: only translate missing values
-lrm translate Welcome* --target-languages es --only-missing
-```
-
-### Safe Usage Patterns
-
-**Recommended for new translations:**
-```bash
-# Translate only missing keys across all languages
-lrm translate --only-missing
-```
-
-**Recommended for specific updates:**
-```bash
-# Translate specific new feature keys
-lrm translate NewFeature* --target-languages es,fr
-```
-
-**Use with caution:**
-```bash
-# Retranslate all keys (overwrites with confirmation)
-lrm translate "*" --target-languages es
-
-# Force retranslate without confirmation
-lrm translate "*" --target-languages es --overwrite
-```
+> In earlier versions, `lrm translate` without `--only-missing` or a KEY pattern stopped with an
+> error, and a KEY pattern overwrote existing translations after a confirmation prompt.
 
 ## Examples
 
 ### Basic Translation
 
-Translate only missing keys to all target languages:
+Translate missing texts to all target languages:
 ```bash
-lrm translate --only-missing
+lrm translate
 ```
 
 ### Translate Specific Keys
@@ -648,16 +653,23 @@ lrm translate --only-missing --provider mymemory
 
 ### Only Translate Missing Values
 
-Fill in missing translations:
+Missing translations are filled by default (and an interrupted run resumes):
 ```bash
-lrm translate --only-missing
+lrm translate
 ```
 
-### Preview Translations (Dry Run)
+### Re-translate Existing Values
 
-Preview without saving:
 ```bash
-lrm translate --dry-run
+lrm translate "Onboarding*" --overwrite
+```
+
+### Estimate Cost (Dry Run)
+
+Count texts, characters and requests per language without calling the API:
+```bash
+lrm translate --provider deepl --dry-run
+lrm usage   # DeepL characters used / limit this billing period
 ```
 
 ### Specify Source Language
@@ -669,9 +681,9 @@ lrm translate --source-language en --target-languages fr,de
 
 ### Batch Processing
 
-Process in larger batches:
+Texts per request and parallel languages:
 ```bash
-lrm translate --batch-size 20
+lrm translate --batch-size 50 --parallel 4
 ```
 
 ### Disable Cache
@@ -688,7 +700,6 @@ lrm translate "Welcome*" \
   --provider deepl \
   --source-language en \
   --target-languages fr,de,es,it \
-  --only-missing \
   --dry-run
 ```
 
@@ -880,6 +891,29 @@ LRM supports all six CLDR plural categories:
 
 **Note:** Most languages only use a subset of these forms. English uses only `one` and `other`, while Russian uses `one`, `few`, `many`, and `other`.
 
+### Quantities per Target Language
+
+When translating plurals (JSON, i18next, Android `<plurals>`, iOS `.stringsdict`), LRM writes the
+quantities the **target** language needs according to CLDR, not the source's:
+
+| Language | Quantities |
+|----------|------------|
+| el, de, en, nl, sv, … | `one`, `other` |
+| es, fr, it, pt, ca | `one`, `many`, `other` |
+| ru, uk, pl, cs, sk, lt | `one`, `few`, `many`, `other` |
+| ro, hr, sr, bs | `one`, `few`, `other` |
+| ar, cy | `zero`, `one`, `two`, `few`, `many`, `other` |
+| ja, zh, ko, vi, th, id | `other` |
+
+- A quantity the source does not have (e.g. `many` for Spanish) is translated from the source's `other` text.
+- Quantities the target language does not use (e.g. `few` in a German file) are removed.
+- On reruns, only missing quantities are translated.
+- In French, Brazilian Portuguese, Hindi and a few others, `one` is also used for **0**. If the
+  source `one` text has no number placeholder ("One task left"), LRM prints a warning because
+  "0" would be shown as "one task".
+- All quantities of one key are sent in the same request.
+- Unknown languages keep the source's quantities; PO files keep their `msgid`/`msgid_plural` forms.
+
 ### Translation Examples
 
 **Translating plurals to French:**
@@ -916,11 +950,169 @@ Configure plural format in `lrm.json`:
 
 See [Configuration Guide](CONFIGURATION.md#json) for complete JSON configuration options.
 
+## Large Translation Jobs (DeepL, Android)
+
+A typical job: an Android app with ~800 texts in nine files under `app/src/main/res/values/`,
+translated into Greek, German, Spanish and French with DeepL.
+
+### 1. Set up once
+
+```bash
+# API key: stored encrypted, never printed in logs or errors
+lrm config set-api-key --provider deepl --key "your-deepl-key"
+```
+
+`lrm.json` next to `res/` (or in the project root with `--path`):
+
+```json
+{
+  "ResourceFormat": "android",
+  "DefaultLanguageCode": "en",
+  "Translation": {
+    "DefaultProvider": "deepl",
+    "Formality": { "*": "less" }
+  }
+}
+```
+
+`lrm-context.json` (optional, see [Context](#context)):
+
+```json
+{
+  "project": "TaskRhythm is a friendly daily planner and habit tracker. Informal tone.",
+  "keys": {
+    "pro_prompt": "Asks whether the user is an experienced (power) user of the app",
+    "today": "Tab title: the tasks planned for today"
+  }
+}
+```
+
+`lrm-glossary.json` (optional, see [Glossary](#glossary)):
+
+```json
+{
+  "doNotTranslate": ["TaskRhythm", "Focus Mode"],
+  "terms": {
+    "de": { "streak": "Serie" },
+    "el": { "streak": "σερί" }
+  }
+}
+```
+
+### 2. Check the cost
+
+```bash
+lrm translate --path app/src/main/res --files all --target-languages el,de,es,fr --dry-run
+lrm usage
+```
+
+### 3. Translate
+
+```bash
+lrm translate --path app/src/main/res --files all --target-languages el,de,es,fr
+```
+
+What happens:
+
+- **Batching**: up to 50 texts per DeepL request; the four languages run in parallel
+  (`--parallel`, `Translation.MaxParallelLanguages`). The rate limiter counts requests, not texts.
+- **Saving as it goes**: every target file is written after each batch (temporary file + rename).
+  Stop it, lose the network, or run out of quota: rerun the same command and it continues with
+  the texts that are still missing (`--overwrite` re-translates everything).
+- **Progress**: one line per language with texts done/total, characters sent, requests and ETA.
+  When output is redirected, plain progress lines go to stderr.
+- **Several files**: `--files` takes names or globs (`strings.xml,plurals.xml`, `*.xml`, `all`).
+  Files without strings (colors.xml, dimens.xml) are ignored; missing target files are created.
+
+### Non-translatable texts
+
+Skipped, and removed from target files if an earlier run put them there (Android lint reports
+them as errors):
+
+- `translatable="false"` on `<string>`, `<plurals>` or `<string-array>`
+- `tools:ignore="MissingTranslation"`
+- every string in `donottranslate.xml`
+
+### Placeholders
+
+Placeholders are protected and verified:
+
+- format specifiers: `%1$s`, `%d`, `%.1f`, `%%`, `%@`
+- `{0}`, `{name}`, `{{name}}`, `${name}`
+- line breaks and tabs, literal escapes (`\n`, `\'`, `\uXXXX`)
+- XML entities (`&amp;`)
+- inline HTML tags (`<b>`, `<a href="…">`)
+- whole `<xliff:g>…</xliff:g>` elements
+- `doNotTranslate` glossary terms
+
+With DeepL each of them is sent wrapped in `<x>…</x>` with `tag_handling=xml` and
+`ignore_tags=x`. After translation every placeholder of the source must appear in the result
+exactly as often. Texts that fail are **not written**: they are listed at the end (and under
+`failures` with `--format json`), and the command exits with 1. Texts that consist only of
+placeholders (`%1$d / %2$d`) are copied without an API call.
+
+### Android escaping
+
+Written files are valid for aapt2:
+
+- `'` → `\'`, `"` → `\"`, `\` → `\\`, line break → `\n`, tab → `\t`
+- a leading `@` or `?` is escaped (`\@`, `\?`), elsewhere they are left alone
+- leading, trailing and repeated spaces are written as ` `
+- inline markup (`<b>`, `<xliff:g>`) stays markup; `xmlns:xliff` / `xmlns:tools` are declared when needed
+
+### Context
+
+DeepL's `context` parameter (not billed) makes short, ambiguous labels translate correctly
+("Skip" as a button, "Today" as a tab title). The context of a text is built from:
+
+1. the `project` description of the context file
+2. the resource file name
+3. the key name (`onboarding_skip` → "onboarding skip")
+4. the XML comment directly above the string
+5. the text's entry in the context file's `keys`
+
+DeepL applies one context to a whole request, so per-string context costs one request per
+string. `--context-mode` / `Translation.ContextMode`:
+
+| Mode | Behaviour |
+|------|-----------|
+| `auto` (default) | Texts of up to 4 words, texts with a comment or a context-file entry, and plurals get their own request with full context; other texts are batched with the shared project/file context |
+| `always` | Every text gets its own request with full context (best quality, most requests) |
+| `file` | Only the shared project/file context, maximum batching (fewest requests) |
+| `off` | No context |
+
+`--dry-run` shows how many requests each mode needs.
+
+### Formality
+
+`Translation.Formality` sets the tone per target language: `less`, `more` or `default`. Use `"*"`
+for every language not listed; `--formality` overrides it for one run:
+
+```json
+"Formality": { "*": "less", "fr": "more" }
+```
+
+`less`/`more` are sent as DeepL's `prefer_less`/`prefer_more`. They apply where DeepL supports
+formality (German, Spanish, French, …) and are ignored for languages without it (e.g. Greek)
+instead of failing the request.
+
+### Glossary
+
+`lrm-glossary.json` (or `Translation.GlossaryFile` / `--glossary-file`):
+
+- `doNotTranslate`: product and feature names kept verbatim in every language. They are
+  protected like placeholders, so this works with every provider.
+- `terms`: per target language, source term → target term. With DeepL, a glossary is created for
+  each language pair and used for the run. The glossary name contains a hash of the terms, so an
+  unchanged glossary is reused and an edited one creates a new one. Glossaries need a source
+  language (`--source-language` or `DefaultLanguageCode`). Old `lrm-…` glossaries are not
+  deleted automatically; remove them in your DeepL account if you edit terms often.
+
 ## Best Practices
 
 1. **Use Environment Variables for CI/CD**: Never commit API keys to version control
-2. **Start with Dry Run**: Always test with `--dry-run` first
-3. **Translate in Batches**: Use `--only-missing` for incremental updates
+2. **Start with Dry Run**: `--dry-run` shows characters and requests per language; `lrm usage` shows your DeepL quota
+3. **Just Rerun**: Runs only translate missing texts, so rerunning resumes an interrupted job
 4. **Review Translations**: Machine translation is not perfect - review critical strings
 5. **Use DeepL for Quality**: When quality matters, use DeepL
 6. **Cache Aggressively**: Let the cache save you money

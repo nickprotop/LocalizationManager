@@ -467,8 +467,11 @@ After installation, verify everything works:
 ### Version Check
 ```bash
 lrm --version
-# Expected output: 0.6.0
+# Example output: 0.7.17 (formats: resx, json (i18next), android, ios, po, xliff)
 ```
+
+The version line lists the resource formats the binary supports. If a format you need (e.g.
+`android`) is missing, you are running an old binary: reinstall, or rebuild with `./build.sh`.
 
 ### Help Screen
 ```bash
