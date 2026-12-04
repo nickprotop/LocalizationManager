@@ -23,7 +23,8 @@ _lrm() {
         'export:Export resource files to CSV or JSON format'
         'import:Import translations from CSV format'
         'edit:Launch interactive TUI editor for resource files'
-        'translate:Translate missing keys using AI translation providers'
+        'translate:Translate missing texts (batched, saved per batch, resumable)'
+        'usage:Show DeepL account usage (characters used / limit)'
         'scan:Scan source code for localization key references'
         'check:Run validation and scan together'
         'chain:Execute multiple commands sequentially in a single invocation'
@@ -39,7 +40,7 @@ _lrm() {
     local -a global_opts
     global_opts=(
         '(-p --path)'{-p,--path}'[Path to Resources folder]:directory:_directories'
-        '--backend[Resource format backend]:backend:(json resx)'
+        '--backend[Resource format backend]:backend:(resx json i18next android ios po xliff)'
         '(-h --help)'{-h,--help}'[Show help information]'
         '(-v --version)'{-v,--version}'[Show version information]'
     )
@@ -63,6 +64,8 @@ _lrm() {
         'claude:Anthropic Claude'
         'azureopenai:Azure OpenAI'
         'azuretranslator:Azure AI Translator'
+        'lingva:Lingva (free Google proxy)'
+        'mymemory:MyMemory (free)'
     )
 
     _arguments -C \
@@ -299,11 +302,17 @@ _lrm() {
                         '--provider[Translation provider]:provider:->providers' \
                         '--source-language[Source language code]:lang' \
                         '--target-languages[Target languages (comma-separated)]:languages' \
-                        '--only-missing[Translate only missing keys]' \
-                        '--overwrite[Allow overwriting existing translations]' \
-                        '--dry-run[Preview translations without saving]' \
+                        '(--overwrite)--only-missing[Translate only missing texts (default)]' \
+                        '(--only-missing)--overwrite[Re-translate texts that already have a translation]' \
+                        '--dry-run[Count texts, characters and requests per language without calling the API]' \
+                        '--files[Android/iOS files: names or globs]:patterns:(all)' \
                         '--no-cache[Disable translation cache]' \
-                        '--batch-size[Batch size for translation]:size:(5 10 20 50 100)' \
+                        '--batch-size[Texts per request]:size:(10 25 50)' \
+                        '--parallel[Target languages translated at the same time]:n:(1 2 4 8)' \
+                        '--formality[Formality for all target languages]:formality:(less more default)' \
+                        '--context-mode[Context sent with requests]:mode:(auto always file off)' \
+                        '--context-file[Project context file]:file:_files -g "*.(json|txt)"' \
+                        '--glossary-file[Glossary file]:file:_files -g "*.json"' \
                         '--no-backup[Skip creating backups before translating]' \
                         '--format[Output format]:format:->formats' \
                         '--config-file[Configuration file path]:file:_files -g "*.json"' \
@@ -316,6 +325,13 @@ _lrm() {
                             _describe -t formats 'output formats' format_opts
                             ;;
                     esac
+                    ;;
+                usage)
+                    _arguments \
+                        '--provider[Provider to query]:provider:(deepl)' \
+                        '--format[Output format]:format:(table json)' \
+                        '--config-file[Configuration file path]:file:_files -g "*.json"' \
+                        $global_opts
                     ;;
                 scan)
                     _arguments \
