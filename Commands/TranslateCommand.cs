@@ -23,6 +23,11 @@ namespace LocalizationManager.Commands;
 /// </summary>
 public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
 {
+    /// <summary>
+    /// Test hook: replaces provider creation (e.g. with a DeepL provider pointed at a fake server).
+    /// </summary>
+    internal static Func<string, ConfigurationModel?, ITranslationProvider>? ProviderFactoryOverride { get; set; }
+
     public class Settings : BaseFormattableCommandSettings
     {
         [CommandArgument(0, "[KEY]")]
@@ -111,7 +116,8 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
             var sourceLanguage = DetermineSourceLanguage(settings);
 
             var providerName = settings.Provider ?? config?.Translation?.DefaultProvider ?? "google";
-            var provider = TranslationProviderFactory.Create(providerName, config);
+            var provider = ProviderFactoryOverride?.Invoke(providerName, config)
+                ?? TranslationProviderFactory.Create(providerName, config);
             apiKeyForRedaction = ApiKeyResolver.GetApiKey(providerName, config);
 
             if (!settings.DryRun && !provider.IsConfigured())
@@ -199,7 +205,7 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
                     return;
                 }
                 lastLine[p.Language] = now;
-                Console.WriteLine($"[{p.Language}] {FormatProgress(p)}");
+                Console.Error.WriteLine($"[{p.Language}] {FormatProgress(p)}");
             });
             return await runner.RunAsync(sets, options, progress, cancellationToken);
         }
@@ -244,7 +250,8 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
     {
         var eta = p.Eta.HasValue ? $"ETA {p.Eta.Value:m\\:ss}" : "ETA --:--";
         var failed = p.Failed > 0 ? $" · {p.Failed} failed" : "";
-        return $"{p.Done}/{p.Total} texts · {p.CharactersSent:N0} chars · {p.Requests} req · {eta}{failed}";
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{p.Done}/{p.Total} texts · {p.CharactersSent:N0} chars · {p.Requests} req · {eta}{failed}");
     }
 
     private static void PrintSummary(TranslationJobResult result, bool dryRun)
