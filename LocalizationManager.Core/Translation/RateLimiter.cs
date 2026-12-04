@@ -16,6 +16,13 @@ public class RateLimiter
     private readonly int _requestsPerMinute;
     private readonly Queue<DateTime> _requestTimes = new();
     private readonly SemaphoreSlim _semaphore = new(1, 1);
+    private long _acquired;
+
+    /// <summary>
+    /// Total number of request slots handed out. Callers acquire one slot per API request
+    /// (not per text), so for batching providers this equals the number of HTTP requests.
+    /// </summary>
+    public long AcquiredCount => Interlocked.Read(ref _acquired);
 
     /// <summary>
     /// Creates a new rate limiter.
@@ -67,6 +74,7 @@ public class RateLimiter
 
             // Record this request
             _requestTimes.Enqueue(DateTime.UtcNow);
+            Interlocked.Increment(ref _acquired);
         }
         finally
         {

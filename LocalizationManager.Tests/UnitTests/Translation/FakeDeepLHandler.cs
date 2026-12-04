@@ -1,0 +1,196 @@
+// Copyright (c) 2025 Nikolaos Protopapas
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using DeepL;
+using LocalizationManager.Core.Translation.Providers;
+
+namespace LocalizationManager.Tests.UnitTests.Translation;
+
+/// <summary>
+/// A recorded DeepL /v2/translate call.
+/// </summary>
+public sealed class DeepLCall
+{
+    public List<string> Texts { get; } = new();
+    public Dictionary<string, string> Parameters { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public string? Get(string name) => Parameters.TryGetValue(name, out var v) ? v : null;
+}
+
+/// <summary>
+/// In-process fake of the DeepL HTTP API. Translates by applying <see cref="Translate"/> to each text.
+/// </summary>
+public sealed class FakeDeepLHandler : HttpMessageHandler
+{
+    public const string ApiKey = "00000000-1111-2222-3333-444444444444:fx";
+
+    public ConcurrentQueue<DeepLCall> Calls { get; } = new();
+    public ConcurrentQueue<string> GlossariesCreated { get; } = new();
+
+    /// <summary>(text, targetLang, call) → translated text.</summary>
+    public Func<string, string, DeepLCall, string> Translate { get; set; } = (text, target, _) => $"[{target}]{text}";
+
+    /// <summary>Optional delay per request (to observe parallelism).</summary>
+    public TimeSpan Delay { get; set; } = TimeSpan.Zero;
+
+    /// <summary>Fail the Nth translate call (1-based) with a 456 quota error; 0 = never.</summary>
+    public int FailOnCall { get; set; }
+
+    public long CharacterCount { get; set; } = 12345;
+    public long CharacterLimit { get; set; } = 500000;
+
+    private int _inFlight;
+    public int MaxConcurrent { get; private set; }
+    private int _callNumber;
+
+    public static DeepLProvider CreateProvider(FakeDeepLHandler handler, int maxTextsPerRequest = 50, int rateLimit = 6000)
+        => new(ApiKey, rateLimit, maxTextsPerRequest, CreateOptions(handler));
+
+    public static TranslatorOptions CreateOptions(FakeDeepLHandler handler) => new()
+    {
+        ServerUrl = "http://fake-deepl.local",
+        MaximumNetworkRetries = 0,
+        ClientFactory = () => new HttpClientAndDisposeFlag
+        {
+            HttpClient = new HttpClient(handler, disposeHandler: false),
+            DisposeClient = true
+        }
+    };
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var path = request.RequestUri!.AbsolutePath;
+
+        if (path.EndsWith("/usage"))
+        {
+            return Json(new JsonObject { ["character_count"] = CharacterCount, ["character_limit"] = CharacterLimit });
+        }
+
+        if (path.EndsWith("/glossaries") && request.Method == HttpMethod.Get)
+        {
+            return Json(new JsonObject { ["glossaries"] = new JsonArray() });
+        }
+
+        if (path.EndsWith("/glossaries") && request.Method == HttpMethod.Post)
+        {
+            var body = await ReadParameters(request);
+            var name = body.Parameters.GetValueOrDefault("name") ?? "g";
+            GlossariesCreated.Enqueue($"{name}|{body.Get("source_lang")}|{body.Get("target_lang")}|{body.Get("entries")}");
+            return Json(new JsonObject
+            {
+                ["glossary_id"] = "gloss-" + name,
+                ["name"] = name,
+                ["ready"] = true,
+                ["source_lang"] = body.Get("source_lang"),
+                ["target_lang"] = body.Get("target_lang"),
+                ["creation_time"] = "2026-01-01T00:00:00.000000Z",
+                ["entry_count"] = 1
+            });
+        }
+
+        if (!path.EndsWith("/translate"))
+        {
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        }
+
+        var call = await ReadParameters(request);
+        Calls.Enqueue(call);
+        var number = Interlocked.Increment(ref _callNumber);
+
+        var now = Interlocked.Increment(ref _inFlight);
+        lock (this) { MaxConcurrent = Math.Max(MaxConcurrent, now); }
+        try
+        {
+            if (Delay > TimeSpan.Zero)
+            {
+                await Task.Delay(Delay, cancellationToken);
+            }
+
+            if (FailOnCall > 0 && number == FailOnCall)
+            {
+                return new HttpResponseMessage((HttpStatusCode)456)
+                {
+                    Content = new StringContent("{\"message\":\"Quota exceeded\"}", Encoding.UTF8, "application/json")
+                };
+            }
+
+            var target = (call.Get("target_lang") ?? "").ToUpperInvariant();
+            var translations = new JsonArray();
+            foreach (var text in call.Texts)
+            {
+                translations.Add(new JsonObject
+                {
+                    ["detected_source_language"] = "EN",
+                    ["text"] = Translate(text, target, call)
+                });
+            }
+
+            return Json(new JsonObject { ["translations"] = translations });
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _inFlight);
+        }
+    }
+
+    private static async Task<DeepLCall> ReadParameters(HttpRequestMessage request)
+    {
+        var call = new DeepLCall();
+        var body = request.Content == null ? "" : await request.Content.ReadAsStringAsync();
+        var mediaType = request.Content?.Headers.ContentType?.MediaType ?? "";
+
+        if (mediaType.Contains("json"))
+        {
+            using var doc = JsonDocument.Parse(body);
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (prop.Name == "text")
+                {
+                    call.Texts.AddRange(prop.Value.EnumerateArray().Select(e => e.GetString()!));
+                }
+                else
+                {
+                    call.Parameters[prop.Name] = prop.Value.ValueKind switch
+                    {
+                        JsonValueKind.Array => string.Join(",", prop.Value.EnumerateArray().Select(e => e.ToString())),
+                        _ => prop.Value.ToString()
+                    };
+                }
+            }
+        }
+        else
+        {
+            foreach (var pair in body.Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var kv = pair.Split('=', 2);
+                var key = WebUtility.UrlDecode(kv[0]);
+                var value = kv.Length > 1 ? WebUtility.UrlDecode(kv[1]) : "";
+                if (key == "text")
+                {
+                    call.Texts.Add(value);
+                }
+                else
+                {
+                    call.Parameters[key] = call.Parameters.TryGetValue(key, out var existing) ? existing + "," + value : value;
+                }
+            }
+        }
+
+        return call;
+    }
+
+    private static HttpResponseMessage Json(JsonNode node) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(node.ToJsonString(), Encoding.UTF8, "application/json")
+    };
+}

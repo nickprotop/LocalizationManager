@@ -1,0 +1,507 @@
+// Copyright (c) 2025 Nikolaos Protopapas
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using LocalizationManager.Core.Backup;
+using LocalizationManager.Core.Models;
+
+namespace LocalizationManager.Core.Translation.Jobs;
+
+/// <summary>
+/// Translates resource sets into several target languages: target languages run in parallel,
+/// texts are sent in batches, and progress is reported after every batch.
+/// </summary>
+public sealed class TranslationJobRunner
+{
+    private readonly ITranslationProvider _provider;
+    private readonly TranslationCache? _cache;
+    private readonly object _cacheLock = new();
+    private readonly object _resultLock = new();
+
+    public TranslationJobRunner(ITranslationProvider provider, TranslationCache? cache = null)
+    {
+        _provider = provider;
+        _cache = cache;
+    }
+
+    private ITranslationProviderFeatures? Features => _provider as ITranslationProviderFeatures;
+
+    /// <summary>
+    /// Runs the job. Never throws for individual texts; provider errors that stop a language
+    /// (quota, auth, network) are rethrown after the other languages have finished.
+    /// </summary>
+    public async Task<TranslationJobResult> RunAsync(
+        IReadOnlyList<TranslationResourceSet> sets,
+        TranslationJobOptions options,
+        IProgress<LanguageProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var result = new TranslationJobResult();
+
+        // Read every source file once
+        var sources = new List<(TranslationResourceSet Set, ResourceFile File)>();
+        foreach (var set in sets)
+        {
+            var defaultLanguage = set.Languages.FirstOrDefault(l => l.IsDefault);
+            if (defaultLanguage == null)
+            {
+                result.Warnings.Add($"{set.Name}: no default language file, skipped.");
+                continue;
+            }
+
+            sources.Add((set, set.Backend.Reader.Read(defaultLanguage)));
+        }
+
+        var throttle = new SemaphoreSlim(Math.Max(1, options.MaxParallelLanguages));
+        var errors = new List<Exception>();
+
+        var tasks = options.TargetLanguages.Select(async language =>
+        {
+            await throttle.WaitAsync(cancellationToken);
+            try
+            {
+                await TranslateLanguageAsync(language, sources, options, result, progress, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                lock (errors) { errors.Add(ex); }
+            }
+            finally
+            {
+                throttle.Release();
+            }
+        }).ToList();
+
+        await Task.WhenAll(tasks);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        result.Languages.Sort((a, b) => options.TargetLanguages.ToList().IndexOf(a.Language)
+            .CompareTo(options.TargetLanguages.ToList().IndexOf(b.Language)));
+
+        if (errors.Count > 0)
+        {
+            throw errors[0];
+        }
+
+        return result;
+    }
+
+    private async Task TranslateLanguageAsync(
+        string language,
+        List<(TranslationResourceSet Set, ResourceFile File)> sources,
+        TranslationJobOptions options,
+        TranslationJobResult result,
+        IProgress<LanguageProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        var summary = new LanguageSummary { Language = language };
+        lock (_resultLock) { result.Languages.Add(summary); }
+
+        // Collect targets and units
+        var targets = new List<TargetState>();
+        var units = new List<TranslationUnit>();
+        foreach (var (set, sourceFile) in sources)
+        {
+            var target = OpenTarget(set, sourceFile, language, result);
+            if (target == null)
+            {
+                continue;
+            }
+
+            targets.Add(target);
+            units.AddRange(BuildUnits(target, options, summary));
+        }
+
+        summary.Total = units.Count;
+        var stopwatch = Stopwatch.StartNew();
+        var done = 0;
+        Report();
+
+        foreach (var batch in BuildBatches(units, options))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!options.DryRun)
+            {
+                await TranslateBatchAsync(batch, summary, cancellationToken);
+                foreach (var unit in batch)
+                {
+                    ApplyUnit(unit, summary, result);
+                }
+            }
+            else
+            {
+                summary.Requests += RequestCount(batch.Count);
+                summary.Characters += batch.Sum(u => (long)u.Request.SourceText.Length);
+            }
+
+            done += batch.Count;
+            Report();
+        }
+
+        if (!options.DryRun)
+        {
+            foreach (var target in targets.Where(t => t.Dirty))
+            {
+                await SaveAsync(target, options, result);
+            }
+        }
+
+        void Report() => progress?.Report(new LanguageProgress(
+            language, done, units.Count, summary.Characters, summary.Requests, summary.Failed, stopwatch.Elapsed));
+    }
+
+    private TargetState? OpenTarget(TranslationResourceSet set, ResourceFile sourceFile, string language, TranslationJobResult result)
+    {
+        var info = set.Languages.FirstOrDefault(l =>
+            !l.IsDefault && l.Code.Equals(language, StringComparison.OrdinalIgnoreCase));
+
+        ResourceFile file;
+        if (info != null)
+        {
+            file = set.Backend.Reader.Read(info);
+        }
+        else
+        {
+            var path = set.TargetPathResolver?.Invoke(language);
+            if (path == null)
+            {
+                lock (_resultLock) { result.Warnings.Add($"{set.Name}: no file for language '{language}', skipped."); }
+                return null;
+            }
+
+            info = new LanguageInfo
+            {
+                BaseName = sourceFile.Language.BaseName,
+                Code = language,
+                Name = language,
+                IsDefault = false,
+                FilePath = path
+            };
+            file = new ResourceFile { Language = info, Entries = new List<ResourceEntry>() };
+        }
+
+        return new TargetState(set, sourceFile, file);
+    }
+
+    private IEnumerable<TranslationUnit> BuildUnits(TargetState target, TranslationJobOptions options, LanguageSummary summary)
+    {
+        var isPo = target.Set.Backend.Name.Equals("po", StringComparison.OrdinalIgnoreCase);
+
+        foreach (var entry in target.Source.Entries)
+        {
+            if (options.KeyFilter != null && !options.KeyFilter(entry.Key))
+            {
+                continue;
+            }
+
+            target.ByKey.TryGetValue(entry.Key, out var existing);
+
+            if (entry.IsPlural)
+            {
+                var forms = GetSourcePluralForms(entry, isPo);
+                if (forms.Count == 0)
+                {
+                    continue;
+                }
+
+                foreach (var category in GetTargetPluralCategories(forms, isPo))
+                {
+                    var sourceText = forms.GetValueOrDefault(category) ?? forms.GetValueOrDefault("other") ?? forms.Values.First();
+                    if (string.IsNullOrWhiteSpace(sourceText))
+                    {
+                        continue;
+                    }
+
+                    var current = existing?.PluralForms?.GetValueOrDefault(category);
+                    if (!options.Overwrite && !string.IsNullOrWhiteSpace(current))
+                    {
+                        summary.Skipped++;
+                        continue;
+                    }
+
+                    yield return CreateUnit(target, entry, category, sourceText);
+                }
+            }
+            else
+            {
+                var sourceText = isPo ? entry.Key : entry.Value;
+                if (string.IsNullOrWhiteSpace(sourceText))
+                {
+                    continue;
+                }
+
+                if (!options.Overwrite && existing != null && !string.IsNullOrWhiteSpace(existing.Value))
+                {
+                    summary.Skipped++;
+                    continue;
+                }
+
+                yield return CreateUnit(target, entry, null, sourceText);
+            }
+        }
+
+        TranslationUnit CreateUnit(TargetState t, ResourceEntry entry, string? category, string sourceText) => new()
+        {
+            Target = t,
+            Source = entry,
+            PluralCategory = category,
+            SourceText = sourceText,
+            Request = new TranslationRequest
+            {
+                SourceText = sourceText,
+                SourceLanguage = options.SourceLanguage,
+                TargetLanguage = t.File.Language.Code,
+                TargetLanguageName = t.File.Language.Name
+            }
+        };
+    }
+
+    /// <summary>
+    /// Source plural forms. For PO, msgid is the singular ("one") and msgid_plural the "other" form.
+    /// </summary>
+    private static Dictionary<string, string> GetSourcePluralForms(ResourceEntry entry, bool isPo)
+    {
+        var forms = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (isPo && !string.IsNullOrEmpty(entry.SourcePluralText))
+        {
+            forms["one"] = entry.Key;
+            forms["other"] = entry.SourcePluralText;
+            foreach (var category in entry.PluralForms?.Keys ?? Enumerable.Empty<string>())
+            {
+                forms.TryAdd(category, category == "one" ? entry.Key : entry.SourcePluralText);
+            }
+            return forms;
+        }
+
+        foreach (var (category, value) in entry.PluralForms ?? new Dictionary<string, string>())
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                forms[category] = value;
+            }
+        }
+        return forms;
+    }
+
+    private static IEnumerable<string> GetTargetPluralCategories(Dictionary<string, string> sourceForms, bool isPo)
+        => sourceForms.Keys;
+
+    /// <summary>
+    /// Splits units into request batches: units are grouped by request shape (context, flags) so each
+    /// batch is a single provider request, and the forms of one plural key stay in the same batch.
+    /// </summary>
+    private IEnumerable<List<TranslationUnit>> BuildBatches(List<TranslationUnit> units, TranslationJobOptions options)
+    {
+        var batchSize = Math.Max(1, Math.Min(options.BatchSize, Features?.MaxTextsPerRequest ?? options.BatchSize));
+
+        foreach (var shape in units.GroupBy(u => ShapeKey(u.Request)))
+        {
+            var current = new List<TranslationUnit>();
+            foreach (var keyGroup in shape.GroupBy(u => (u.Target, u.Source.Key)))
+            {
+                var group = keyGroup.ToList();
+                if (current.Count > 0 && current.Count + group.Count > batchSize)
+                {
+                    yield return current;
+                    current = new List<TranslationUnit>();
+                }
+
+                current.AddRange(group);
+                while (current.Count >= batchSize)
+                {
+                    yield return current.Take(batchSize).ToList();
+                    current = current.Skip(batchSize).ToList();
+                }
+            }
+
+            if (current.Count > 0)
+            {
+                yield return current;
+            }
+        }
+    }
+
+    private static string ShapeKey(TranslationRequest r)
+        => $"{r.Context}\u0001{r.Formality}\u0001{r.GlossaryId}\u0001{r.ProtectedXml}";
+
+    private int RequestCount(int texts)
+    {
+        var perRequest = Features?.MaxTextsPerRequest ?? 1;
+        return (texts + perRequest - 1) / perRequest;
+    }
+
+    private async Task TranslateBatchAsync(List<TranslationUnit> batch, LanguageSummary summary, CancellationToken cancellationToken)
+    {
+        var misses = new List<TranslationUnit>();
+        foreach (var unit in batch)
+        {
+            TranslationResponse? cached = null;
+            var hit = false;
+            if (_cache != null)
+            {
+                lock (_cacheLock) { hit = _cache.TryGet(unit.Request, _provider.Name, out cached); }
+            }
+
+            if (hit && cached != null)
+            {
+                unit.RawResult = cached.TranslatedText;
+                summary.FromCache++;
+            }
+            else
+            {
+                misses.Add(unit);
+            }
+        }
+
+        if (misses.Count == 0)
+        {
+            return;
+        }
+
+        var responses = await _provider.TranslateBatchAsync(misses.Select(u => u.Request).ToList(), cancellationToken);
+        summary.Requests += RequestCount(misses.Count);
+        summary.Characters += misses.Sum(u => (long)u.Request.SourceText.Length);
+
+        for (var i = 0; i < misses.Count; i++)
+        {
+            misses[i].RawResult = responses[i].TranslatedText;
+            if (_cache != null)
+            {
+                lock (_cacheLock) { _cache.Store(misses[i].Request, responses[i]); }
+            }
+        }
+    }
+
+    private void ApplyUnit(TranslationUnit unit, LanguageSummary summary, TranslationJobResult result)
+    {
+        var text = unit.RawResult;
+        if (text == null)
+        {
+            return;
+        }
+
+        var target = unit.Target;
+        var entry = GetOrCreateTargetEntry(target, unit.Source);
+
+        if (unit.PluralCategory != null)
+        {
+            entry.IsPlural = true;
+            entry.PluralForms ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            entry.PluralForms[unit.PluralCategory] = text;
+            entry.Value = entry.PluralForms.GetValueOrDefault("other") ?? entry.PluralForms.Values.First();
+            entry.SourcePluralText = unit.Source.SourcePluralText;
+        }
+        else
+        {
+            entry.Value = text;
+        }
+
+        target.Dirty = true;
+        target.File.IsModified = true;
+        summary.Translated++;
+    }
+
+    /// <summary>
+    /// Returns the target entry for a source entry, inserting new entries in source order.
+    /// </summary>
+    private static ResourceEntry GetOrCreateTargetEntry(TargetState target, ResourceEntry source)
+    {
+        if (target.ByKey.TryGetValue(source.Key, out var existing))
+        {
+            return existing;
+        }
+
+        var entry = new ResourceEntry
+        {
+            Key = source.Key,
+            Comment = source.Comment,
+            IsPlural = source.IsPlural,
+            SourcePluralText = source.SourcePluralText
+        };
+
+        // Insert after the closest preceding source key that already exists in the target
+        var insertAt = target.File.Entries.Count;
+        var sourceIndex = target.Source.Entries.IndexOf(source);
+        for (var i = sourceIndex - 1; i >= 0; i--)
+        {
+            if (target.ByKey.TryGetValue(target.Source.Entries[i].Key, out var previous))
+            {
+                insertAt = target.File.Entries.IndexOf(previous) + 1;
+                break;
+            }
+        }
+
+        target.File.Entries.Insert(insertAt, entry);
+        target.ByKey[entry.Key] = entry;
+        return entry;
+    }
+
+    private async Task SaveAsync(TargetState target, TranslationJobOptions options, TranslationJobResult result)
+    {
+        var path = target.File.Language.FilePath;
+
+        if (options.CreateBackups && !target.BackedUp && File.Exists(path))
+        {
+            var backupManager = new BackupVersionManager(10);
+            var basePath = Path.GetDirectoryName(path) ?? Environment.CurrentDirectory;
+            await backupManager.CreateBackupAsync(path, "translate", basePath);
+        }
+        target.BackedUp = true;
+
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        target.Set.Backend.Writer.Write(target.File);
+        target.Dirty = false;
+
+        lock (_resultLock)
+        {
+            if (!result.WrittenFiles.Contains(path))
+            {
+                result.WrittenFiles.Add(path);
+            }
+        }
+    }
+
+    internal sealed class TargetState
+    {
+        public TargetState(TranslationResourceSet set, ResourceFile source, ResourceFile file)
+        {
+            Set = set;
+            Source = source;
+            File = file;
+            ByKey = new Dictionary<string, ResourceEntry>();
+            foreach (var entry in file.Entries)
+            {
+                ByKey.TryAdd(entry.Key, entry);
+            }
+        }
+
+        public TranslationResourceSet Set { get; }
+        public ResourceFile Source { get; }
+        public ResourceFile File { get; }
+        public Dictionary<string, ResourceEntry> ByKey { get; }
+        public bool Dirty { get; set; }
+        public bool BackedUp { get; set; }
+    }
+
+    internal sealed class TranslationUnit
+    {
+        public required TargetState Target { get; init; }
+        public required ResourceEntry Source { get; init; }
+        public string? PluralCategory { get; init; }
+        public required string SourceText { get; init; }
+        public required TranslationRequest Request { get; init; }
+        public string? RawResult { get; set; }
+    }
+}

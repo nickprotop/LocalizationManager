@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using DeepL;
@@ -13,9 +14,24 @@ namespace LocalizationManager.Core.Translation.Providers;
 
 /// <summary>
 /// Translation provider using DeepL API.
+/// Batches up to <see cref="MaxTextsPerRequest"/> texts per HTTP request and applies the
+/// rate limit per request (not per text).
 /// </summary>
-public class DeepLProvider : ITranslationProvider
+public class DeepLProvider : ITranslationProvider, ITranslationProviderFeatures
 {
+    /// <summary>DeepL accepts at most 50 texts per /v2/translate request.</summary>
+    public const int ApiMaxTextsPerRequest = 50;
+
+    /// <summary>Default requests per minute. DeepL does not publish a fixed limit; the SDK also
+    /// retries 429 responses with exponential backoff.</summary>
+    public const int DefaultRateLimitPerMinute = 300;
+
+    /// <summary>DeepL rejects requests larger than 128 KiB; stay below that with some headroom.</summary>
+    internal const int MaxRequestTextBytes = 100 * 1024;
+
+    /// <summary>Tag used to wrap text that must not be translated.</summary>
+    public const string ProtectedTagName = "x";
+
     private readonly string? _apiKey;
     private readonly Translator? _translator;
     private readonly RateLimiter? _rateLimiter;
@@ -24,15 +40,24 @@ public class DeepLProvider : ITranslationProvider
     /// Creates a new DeepL provider.
     /// </summary>
     /// <param name="apiKey">The DeepL API key.</param>
-    /// <param name="rateLimitRequestsPerMinute">Rate limit (default: 60 requests/min for free tier).</param>
-    public DeepLProvider(string? apiKey, int rateLimitRequestsPerMinute = 60)
+    /// <param name="rateLimitRequestsPerMinute">Maximum HTTP requests per minute.</param>
+    /// <param name="maxTextsPerRequest">Texts per request (1–50, default 50).</param>
+    /// <param name="translatorOptions">SDK options (server URL / HTTP client), mainly for tests.</param>
+    public DeepLProvider(
+        string? apiKey,
+        int rateLimitRequestsPerMinute = DefaultRateLimitPerMinute,
+        int maxTextsPerRequest = ApiMaxTextsPerRequest,
+        TranslatorOptions? translatorOptions = null)
     {
         _apiKey = apiKey;
+        MaxTextsPerRequest = Math.Clamp(maxTextsPerRequest, 1, ApiMaxTextsPerRequest);
 
         if (!string.IsNullOrWhiteSpace(apiKey))
         {
-            _translator = new Translator(apiKey);
-            _rateLimiter = new RateLimiter(rateLimitRequestsPerMinute);
+            _translator = translatorOptions != null
+                ? new Translator(apiKey, translatorOptions)
+                : new Translator(apiKey);
+            _rateLimiter = new RateLimiter(rateLimitRequestsPerMinute > 0 ? rateLimitRequestsPerMinute : DefaultRateLimitPerMinute);
         }
     }
 
@@ -40,15 +65,215 @@ public class DeepLProvider : ITranslationProvider
     public string Name => "deepl";
 
     /// <inheritdoc />
+    public int MaxTextsPerRequest { get; }
+
+    /// <inheritdoc />
+    public bool SupportsProtectedXml => true;
+
+    /// <inheritdoc />
+    public bool SupportsContext => true;
+
+    /// <inheritdoc />
+    public long RequestsSent => _rateLimiter?.AcquiredCount ?? 0;
+
+    /// <inheritdoc />
     public bool IsConfigured() => !string.IsNullOrWhiteSpace(_apiKey);
 
     /// <inheritdoc />
-    public int? GetRateLimit() => 60; // DeepL free tier: 60 requests/min (approximation)
+    public int? GetRateLimit() => DefaultRateLimitPerMinute;
 
     /// <inheritdoc />
     public async Task<TranslationResponse> TranslateAsync(
         TranslationRequest request,
         CancellationToken cancellationToken = default)
+    {
+        var results = await TranslateChunkAsync(new[] { request }, cancellationToken);
+        return results[0];
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Requests that share language pair, context, formality, glossary and tag handling are sent
+    /// together, up to <see cref="MaxTextsPerRequest"/> texts per HTTP request. Responses are
+    /// returned in request order.
+    /// </remarks>
+    public async Task<IReadOnlyList<TranslationResponse>> TranslateBatchAsync(
+        IEnumerable<TranslationRequest> requests,
+        CancellationToken cancellationToken = default)
+    {
+        var list = requests.ToList();
+        var results = new TranslationResponse[list.Count];
+
+        var groups = list
+            .Select((request, index) => (request, index))
+            .GroupBy(x => BatchKey.From(x.request));
+
+        foreach (var group in groups)
+        {
+            foreach (var chunk in Chunk(group.ToList()))
+            {
+                var translated = await TranslateChunkAsync(chunk.Select(c => c.request).ToList(), cancellationToken);
+                for (var i = 0; i < chunk.Count; i++)
+                {
+                    results[chunk[i].index] = translated[i];
+                }
+            }
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// Returns the account's character usage for the current billing period.
+    /// </summary>
+    public async Task<DeepLUsage> GetUsageAsync(CancellationToken cancellationToken = default)
+    {
+        EnsureConfigured();
+        try
+        {
+            var usage = await _translator!.GetUsageAsync(cancellationToken);
+            return new DeepLUsage(
+                usage.Character?.Count,
+                usage.Character?.Limit,
+                usage.AnyLimitReached);
+        }
+        catch (Exception ex) when (ex is not TranslationException)
+        {
+            throw MapException(ex);
+        }
+    }
+
+    /// <summary>
+    /// Finds a glossary by name for the given pair, or creates it.
+    /// DeepL glossaries are immutable, so the caller should encode the content (e.g. a hash) in the name.
+    /// </summary>
+    /// <returns>The glossary id.</returns>
+    public async Task<string> EnsureGlossaryAsync(
+        string name,
+        string sourceLanguage,
+        string targetLanguage,
+        IReadOnlyDictionary<string, string> entries,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureConfigured();
+        var source = NormalizeGlossaryLanguage(sourceLanguage);
+        var target = NormalizeGlossaryLanguage(targetLanguage);
+
+        try
+        {
+            await _rateLimiter!.WaitAsync(cancellationToken);
+            var existing = await _translator!.ListGlossariesAsync(cancellationToken);
+            var match = existing.FirstOrDefault(g =>
+                g.Name == name &&
+                g.SourceLanguageCode.Equals(source, StringComparison.OrdinalIgnoreCase) &&
+                g.TargetLanguageCode.Equals(target, StringComparison.OrdinalIgnoreCase));
+            if (match != null)
+            {
+                return match.GlossaryId;
+            }
+
+            await _rateLimiter.WaitAsync(cancellationToken);
+            var created = await _translator.CreateGlossaryAsync(
+                name, source, target, new GlossaryEntries(entries), cancellationToken);
+            return created.GlossaryId;
+        }
+        catch (Exception ex) when (ex is not TranslationException)
+        {
+            throw MapException(ex);
+        }
+    }
+
+    private async Task<IReadOnlyList<TranslationResponse>> TranslateChunkAsync(
+        IReadOnlyList<TranslationRequest> chunk,
+        CancellationToken cancellationToken)
+    {
+        EnsureConfigured();
+        var first = chunk[0];
+
+        try
+        {
+            // One rate-limiter slot per HTTP request
+            await _rateLimiter!.WaitAsync(cancellationToken);
+
+            var options = BuildOptions(first);
+            var sourceLanguage = NormalizeSourceLanguageCode(first.SourceLanguage);
+            var targetLanguage = NormalizeLanguageCode(first.TargetLanguage)!;
+
+            var results = await _translator!.TranslateTextAsync(
+                chunk.Select(r => r.SourceText),
+                sourceLanguage,
+                targetLanguage,
+                options,
+                cancellationToken);
+
+            return results.Select(r => new TranslationResponse
+            {
+                TranslatedText = r.Text,
+                DetectedSourceLanguage = r.DetectedSourceLanguageCode,
+                Provider = Name,
+                FromCache = false
+            }).ToList();
+        }
+        catch (Exception ex) when (ex is not TranslationException)
+        {
+            throw MapException(ex);
+        }
+    }
+
+    private static TextTranslateOptions BuildOptions(TranslationRequest request)
+    {
+        var options = new TextTranslateOptions();
+
+        if (!string.IsNullOrWhiteSpace(request.Context))
+        {
+            options.Context = request.Context;
+        }
+
+        var formality = ParseFormality(request.Formality);
+        if (formality.HasValue)
+        {
+            options.Formality = formality.Value;
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.GlossaryId))
+        {
+            options.GlossaryId = request.GlossaryId;
+        }
+
+        if (request.ProtectedXml)
+        {
+            options.TagHandling = "xml";
+            options.IgnoreTags.Add(ProtectedTagName);
+            // Do not let DeepL infer document structure from our inline tags
+            options.OutlineDetection = false;
+        }
+
+        return options;
+    }
+
+    /// <summary>
+    /// Maps a formality setting to DeepL. "less"/"more" become the "prefer_" variants, which
+    /// apply where the target language supports formality and are ignored elsewhere (e.g. Greek)
+    /// instead of failing the request.
+    /// </summary>
+    internal static Formality? ParseFormality(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        return value.Trim().ToLowerInvariant().Replace('-', '_') switch
+        {
+            "less" or "prefer_less" or "informal" => Formality.PreferLess,
+            "more" or "prefer_more" or "formal" => Formality.PreferMore,
+            "default" => Formality.Default,
+            _ => throw new ArgumentException(
+                $"Unknown formality '{value}'. Use less, more, prefer_less, prefer_more or default.")
+        };
+    }
+
+    private void EnsureConfigured()
     {
         if (_translator == null || _rateLimiter == null)
         {
@@ -58,106 +283,72 @@ public class DeepLProvider : ITranslationProvider
                 Name,
                 isRetryable: false);
         }
+    }
 
-        try
+    /// <summary>
+    /// Translates SDK exceptions into <see cref="TranslationException"/>. Messages never contain the API key.
+    /// </summary>
+    private TranslationException MapException(Exception ex) => ex switch
+    {
+        AuthorizationException => new TranslationException(
+            TranslationErrorCode.InvalidApiKey,
+            "Invalid DeepL API key or authorization failed.", Name, isRetryable: false, ex),
+        QuotaExceededException => new TranslationException(
+            TranslationErrorCode.QuotaExceeded,
+            "DeepL quota exceeded. Consider upgrading your plan.", Name, isRetryable: false, ex),
+        TooManyRequestsException => new TranslationException(
+            TranslationErrorCode.RateLimitExceeded,
+            "DeepL rate limit exceeded. Please try again later.", Name, isRetryable: true, ex),
+        HttpRequestException => new TranslationException(
+            TranslationErrorCode.NetworkError,
+            "Network error occurred while contacting DeepL API.", Name, isRetryable: true, ex),
+        OperationCanceledException => new TranslationException(
+            TranslationErrorCode.Timeout,
+            "DeepL translation request timed out or was cancelled.", Name, isRetryable: true, ex),
+        _ => new TranslationException(
+            TranslationErrorCode.Unknown,
+            $"DeepL API error: {SecretRedactor.Redact(ex.Message, _apiKey)}", Name, isRetryable: false, ex)
+    };
+
+    /// <summary>
+    /// Splits a group into chunks of at most <see cref="MaxTextsPerRequest"/> texts and
+    /// <see cref="MaxRequestTextBytes"/> bytes of text.
+    /// </summary>
+    private IEnumerable<List<(TranslationRequest request, int index)>> Chunk(List<(TranslationRequest request, int index)> items)
+    {
+        var current = new List<(TranslationRequest request, int index)>();
+        var bytes = 0;
+
+        foreach (var item in items)
         {
-            // Apply rate limiting
-            await _rateLimiter.WaitAsync(cancellationToken);
-
-            // Normalize language codes for DeepL API
-            // DeepL expects uppercase 2-letter codes (e.g., "EL" not "el_GR")
-            // Special cases: EN-US, EN-GB, PT-BR, PT-PT, etc. use hyphens
-            var sourceLanguage = NormalizeLanguageCode(request.SourceLanguage);
-            var targetLanguage = NormalizeLanguageCode(request.TargetLanguage);
-
-            // Translate
-            var result = await _translator.TranslateTextAsync(
-                request.SourceText,
-                sourceLanguage,
-                targetLanguage,
-                cancellationToken: cancellationToken);
-
-            return new TranslationResponse
+            var size = Encoding.UTF8.GetByteCount(item.request.SourceText);
+            if (current.Count > 0 && (current.Count >= MaxTextsPerRequest || bytes + size > MaxRequestTextBytes))
             {
-                TranslatedText = result.Text,
-                DetectedSourceLanguage = result.DetectedSourceLanguageCode,
-                Provider = Name,
-                FromCache = false
-            };
+                yield return current;
+                current = new List<(TranslationRequest request, int index)>();
+                bytes = 0;
+            }
+
+            current.Add(item);
+            bytes += size;
         }
-        catch (AuthorizationException ex)
+
+        if (current.Count > 0)
         {
-            throw new TranslationException(
-                TranslationErrorCode.InvalidApiKey,
-                "Invalid DeepL API key or authorization failed.",
-                Name,
-                isRetryable: false,
-                ex);
-        }
-        catch (QuotaExceededException ex)
-        {
-            throw new TranslationException(
-                TranslationErrorCode.QuotaExceeded,
-                "DeepL quota exceeded. Consider upgrading your plan.",
-                Name,
-                isRetryable: false,
-                ex);
-        }
-        catch (TooManyRequestsException ex)
-        {
-            throw new TranslationException(
-                TranslationErrorCode.RateLimitExceeded,
-                "DeepL rate limit exceeded. Please try again later.",
-                Name,
-                isRetryable: true,
-                ex);
-        }
-        catch (HttpRequestException ex)
-        {
-            throw new TranslationException(
-                TranslationErrorCode.NetworkError,
-                "Network error occurred while contacting DeepL API.",
-                Name,
-                isRetryable: true,
-                ex);
-        }
-        catch (OperationCanceledException ex)
-        {
-            throw new TranslationException(
-                TranslationErrorCode.Timeout,
-                "DeepL translation request timed out.",
-                Name,
-                isRetryable: true,
-                ex);
-        }
-        catch (DeepLException ex)
-        {
-            throw new TranslationException(
-                TranslationErrorCode.Unknown,
-                $"DeepL API error: {ex.Message}",
-                Name,
-                isRetryable: false,
-                ex);
+            yield return current;
         }
     }
 
-    /// <inheritdoc />
-    public async Task<IReadOnlyList<TranslationResponse>> TranslateBatchAsync(
-        IEnumerable<TranslationRequest> requests,
-        CancellationToken cancellationToken = default)
+    private readonly record struct BatchKey(
+        string? Source, string Target, string? Context, string? Formality, string? Glossary, bool ProtectedXml)
     {
-        var requestList = requests.ToList();
-        var responses = new List<TranslationResponse>();
-
-        // DeepL SDK doesn't support batch translation in the same way
-        // So we translate one by one (could be optimized by grouping by language pair)
-        foreach (var request in requestList)
-        {
-            var response = await TranslateAsync(request, cancellationToken);
-            responses.Add(response);
-        }
-
-        return responses;
+        public static BatchKey From(TranslationRequest r) => new(
+            NormalizeSourceLanguageCode(r.SourceLanguage),
+            NormalizeLanguageCode(r.TargetLanguage) ?? r.TargetLanguage,
+            string.IsNullOrWhiteSpace(r.Context) ? null : r.Context,
+            string.IsNullOrWhiteSpace(r.Formality) ? null : r.Formality.ToLowerInvariant(),
+            string.IsNullOrWhiteSpace(r.GlossaryId) ? null : r.GlossaryId,
+            r.ProtectedXml);
     }
 
     /// <inheritdoc />
@@ -203,13 +394,31 @@ public class DeepLProvider : ITranslationProvider
     }
 
     /// <summary>
+    /// Source languages are always plain base codes for DeepL (e.g. "EN", never "EN-US").
+    /// </summary>
+    internal static string? NormalizeSourceLanguageCode(string? languageCode)
+    {
+        var normalized = NormalizeLanguageCode(languageCode);
+        if (normalized == null)
+        {
+            return null;
+        }
+
+        var dash = normalized.IndexOf('-');
+        return dash > 0 ? normalized[..dash] : normalized;
+    }
+
+    private static string NormalizeGlossaryLanguage(string languageCode)
+        => NormalizeSourceLanguageCode(languageCode)!.ToLowerInvariant();
+
+    /// <summary>
     /// Normalizes language codes for DeepL API.
     /// DeepL expects uppercase 2-letter ISO 639-1 codes (e.g., "EL", "FR").
     /// For regional variants, it uses hyphens (e.g., "EN-US", "PT-BR").
     /// </summary>
     /// <param name="languageCode">Language code in any format (e.g., "el_GR", "en-US", "fr").</param>
     /// <returns>Normalized language code for DeepL API, or null for auto-detection.</returns>
-    private static string? NormalizeLanguageCode(string? languageCode)
+    internal static string? NormalizeLanguageCode(string? languageCode)
     {
         if (string.IsNullOrWhiteSpace(languageCode))
         {
@@ -224,7 +433,8 @@ public class DeepLProvider : ITranslationProvider
         {
             "EN-US", "EN-GB",
             "PT-BR", "PT-PT",
-            "ES-ES", "ES-MX"
+            "ES-ES", "ES-MX",
+            "ES-419", "ZH-HANS", "ZH-HANT"
         };
 
         // Check if it's a supported regional variant
@@ -242,3 +452,11 @@ public class DeepLProvider : ITranslationProvider
         return baseCode;
     }
 }
+
+/// <summary>
+/// DeepL account usage for the current billing period.
+/// </summary>
+/// <param name="CharacterCount">Characters translated so far (null if not reported).</param>
+/// <param name="CharacterLimit">Character limit (null if not reported).</param>
+/// <param name="AnyLimitReached">True if any limit is reached.</param>
+public record DeepLUsage(long? CharacterCount, long? CharacterLimit, bool AnyLimitReached);

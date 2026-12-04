@@ -113,10 +113,17 @@ public class TranslationConfiguration
     public int TimeoutSeconds { get; set; } = 30;
 
     /// <summary>
-    /// Number of keys to translate in a single batch request.
-    /// Default: 10
+    /// Number of texts to translate in a single request (DeepL accepts up to 50).
+    /// Results are saved after every batch.
+    /// Default: 50
     /// </summary>
-    public int BatchSize { get; set; } = 10;
+    public int BatchSize { get; set; } = 50;
+
+    /// <summary>
+    /// Number of target languages translated at the same time.
+    /// Default: 4
+    /// </summary>
+    public int MaxParallelLanguages { get; set; } = 4;
 
     /// <summary>
     /// Whether to use the secure credential store for API keys.
@@ -267,6 +274,23 @@ public class AIProviderConfiguration
     /// MyMemory provider settings (free translation API).
     /// </summary>
     public MyMemorySettings? MyMemory { get; set; }
+
+    /// <summary>
+    /// DeepL provider settings.
+    /// </summary>
+    public DeepLSettings? DeepL { get; set; }
+}
+
+/// <summary>
+/// Configuration settings for the DeepL provider.
+/// </summary>
+public class DeepLSettings
+{
+    /// <summary>
+    /// Maximum HTTP requests per minute (each request carries up to 50 texts).
+    /// Default: 300. The DeepL SDK additionally retries 429 responses with backoff.
+    /// </summary>
+    public int? RateLimitPerMinute { get; set; }
 }
 
 /// <summary>

@@ -63,7 +63,10 @@ public static class TranslationProviderFactory
         return providerName.ToLowerInvariant() switch
         {
             "google" => new GoogleTranslateProvider(apiKey),
-            "deepl" => new DeepLProvider(apiKey),
+            "deepl" => new DeepLProvider(
+                apiKey,
+                aiConfig?.DeepL?.RateLimitPerMinute ?? DeepLProvider.DefaultRateLimitPerMinute,
+                config?.Translation?.BatchSize ?? DeepLProvider.ApiMaxTextsPerRequest),
             "libretranslate" => new LibreTranslateProvider(apiKey),
             "ollama" => CreateOllamaProvider(apiKey, aiConfig?.Ollama),
             "openai" => CreateOpenAIProvider(apiKey, aiConfig?.OpenAI),

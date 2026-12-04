@@ -1,0 +1,116 @@
+// Copyright (c) 2025 Nikolaos Protopapas
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+
+using System;
+using System.Collections.Generic;
+using LocalizationManager.Core.Abstractions;
+using LocalizationManager.Core.Models;
+
+namespace LocalizationManager.Core.Translation.Jobs;
+
+/// <summary>
+/// One logical resource file (e.g. values*/strings.xml) with all its language variants.
+/// </summary>
+public sealed class TranslationResourceSet
+{
+    /// <summary>Backend that reads/writes this set.</summary>
+    public required IResourceBackend Backend { get; init; }
+
+    /// <summary>Display name, also used as translation context (e.g. "strings.xml").</summary>
+    public required string Name { get; init; }
+
+    /// <summary>Discovered languages; must contain exactly one default language.</summary>
+    public required List<LanguageInfo> Languages { get; init; }
+
+    /// <summary>
+    /// Builds the file path for a language that has no file yet in this set, or null if the
+    /// backend cannot create one (the language is then skipped for this set).
+    /// </summary>
+    public Func<string, string?>? TargetPathResolver { get; init; }
+}
+
+/// <summary>
+/// Options for a translation run.
+/// </summary>
+public sealed class TranslationJobOptions
+{
+    /// <summary>Source language code, or null for auto-detection.</summary>
+    public string? SourceLanguage { get; init; }
+
+    /// <summary>Target language codes.</summary>
+    public required IReadOnlyList<string> TargetLanguages { get; init; }
+
+    /// <summary>Optional key filter (e.g. from a wildcard pattern).</summary>
+    public Func<string, bool>? KeyFilter { get; init; }
+
+    /// <summary>Texts per request (capped by the provider's own limit).</summary>
+    public int BatchSize { get; init; } = 50;
+
+    /// <summary>How many target languages are translated at the same time.</summary>
+    public int MaxParallelLanguages { get; init; } = 4;
+
+    /// <summary>Re-translate texts that already have a translation.</summary>
+    public bool Overwrite { get; init; }
+
+    /// <summary>Count work only; no API calls, no writes.</summary>
+    public bool DryRun { get; init; }
+
+    /// <summary>Create a backup of each target file before its first write.</summary>
+    public bool CreateBackups { get; init; } = true;
+}
+
+/// <summary>
+/// Progress snapshot for one target language.
+/// </summary>
+public sealed record LanguageProgress(
+    string Language,
+    int Done,
+    int Total,
+    long CharactersSent,
+    int Requests,
+    int Failed,
+    TimeSpan Elapsed)
+{
+    /// <summary>Estimated time remaining, or null before the first batch completes.</summary>
+    public TimeSpan? Eta => Done <= 0 || Done >= Total
+        ? (Done >= Total ? TimeSpan.Zero : null)
+        : TimeSpan.FromTicks(Elapsed.Ticks / Done * (Total - Done));
+}
+
+/// <summary>
+/// A text that was translated but not written (e.g. placeholders lost).
+/// </summary>
+public sealed record TranslationFailure(
+    string Language,
+    string File,
+    string Key,
+    string? PluralCategory,
+    string SourceText,
+    string? TranslatedText,
+    string Reason);
+
+/// <summary>
+/// Per-language totals of a run.
+/// </summary>
+public sealed class LanguageSummary
+{
+    public required string Language { get; init; }
+    public int Total { get; set; }
+    public int Translated { get; set; }
+    public int Skipped { get; set; }
+    public int Failed { get; set; }
+    public int Requests { get; set; }
+    public long Characters { get; set; }
+    public int FromCache { get; set; }
+}
+
+/// <summary>
+/// Result of a translation run.
+/// </summary>
+public sealed class TranslationJobResult
+{
+    public List<LanguageSummary> Languages { get; } = new();
+    public List<TranslationFailure> Failures { get; } = new();
+    public List<string> Warnings { get; } = new();
+    public List<string> WrittenFiles { get; } = new();
+}

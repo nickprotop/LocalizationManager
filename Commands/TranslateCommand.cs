@@ -5,13 +5,14 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using LocalizationManager.Core;
-using LocalizationManager.Core.Backup;
 using LocalizationManager.Core.Configuration;
 using LocalizationManager.Core.Models;
+using LocalizationManager.Core.Enums;
 using LocalizationManager.Core.Translation;
+using LocalizationManager.Core.Translation.Jobs;
 using Spectre.Console;
 using Spectre.Console.Cli;
 
@@ -49,7 +50,7 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
         public bool Overwrite { get; set; }
 
         [CommandOption("--dry-run")]
-        [Description("Preview translations without saving")]
+        [Description("Count texts, characters and requests per language without calling the API or saving")]
         public bool DryRun { get; set; }
 
         [CommandOption("--no-cache")]
@@ -57,8 +58,12 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
         public bool NoCache { get; set; }
 
         [CommandOption("--batch-size <SIZE>")]
-        [Description("Number of translations to process in a batch (default: 10)")]
+        [Description("Texts per request (default: 50 or Translation.BatchSize; DeepL maximum is 50)")]
         public int? BatchSize { get; set; }
+
+        [CommandOption("--parallel <N>")]
+        [Description("Target languages translated at the same time (default: 4 or Translation.MaxParallelLanguages)")]
+        public int? Parallel { get; set; }
 
         [CommandOption("--no-backup")]
         [Description("Skip creating backups before translating")]
@@ -67,20 +72,15 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
 
     public override async Task<int> ExecuteAsync(CommandContext context, Settings settings, CancellationToken cancellationToken = default)
     {
+        var json = settings.GetOutputFormat() == OutputFormat.Json;
+        string? apiKeyForRedaction = null;
+
         try
         {
-            // Load configuration
             settings.LoadConfiguration();
+            var config = settings.LoadedConfiguration;
 
-            // Validate inputs
-            if (!ValidateSettings(settings))
-            {
-                return 1;
-            }
-
-            // Discover resource files
             var languages = settings.DiscoverLanguages();
-
             if (languages.Count == 0)
             {
                 AnsiConsole.MarkupLine("[red]Error:[/] No resource files found.");
@@ -94,37 +94,15 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
                 return 1;
             }
 
-            // Parse default resource file
-            var defaultFile = settings.ReadResourceFile(defaultLanguage);
-            var entries = defaultFile.Entries;
-
-            // Filter keys by pattern
-            var keysToTranslate = FilterKeys(entries, settings.KeyPattern);
-
-            if (keysToTranslate.Count == 0)
-            {
-                AnsiConsole.MarkupLine("[yellow]No keys match the pattern.[/]");
-                return 0;
-            }
-
             // Level 1 Safety Check: Require explicit intent
             if (!settings.OnlyMissing && string.IsNullOrWhiteSpace(settings.KeyPattern))
             {
                 AnsiConsole.MarkupLine("[red]Error:[/] Translation requires explicit intent to prevent accidental overwrites.");
-                AnsiConsole.MarkupLine("");
-                AnsiConsole.MarkupLine("Choose one option:");
-                AnsiConsole.MarkupLine("  • Use [cyan]--only-missing[/] to translate only missing/empty keys (safe)");
-                AnsiConsole.MarkupLine("  • Specify a [cyan]KEY[/] pattern to translate specific keys");
-                AnsiConsole.MarkupLine("");
-                AnsiConsole.MarkupLine("Examples:");
-                AnsiConsole.MarkupLine("  [dim]lrm translate --only-missing --target-language es[/]");
-                AnsiConsole.MarkupLine("  [dim]lrm translate Welcome* --target-language es[/]");
+                AnsiConsole.MarkupLine("Use [cyan]--only-missing[/] or specify a [cyan]KEY[/] pattern.");
                 return 1;
             }
 
-            // Determine target languages
             var targetLanguages = DetermineTargetLanguages(settings, languages);
-
             if (targetLanguages.Count == 0)
             {
                 AnsiConsole.MarkupLine("[red]Error:[/] No target languages specified.");
@@ -132,97 +110,59 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
                 return 1;
             }
 
-            // Determine source language
-            var sourceLanguage = DetermineSourceLanguage(settings, defaultLanguage);
+            var sourceLanguage = DetermineSourceLanguage(settings);
 
-            // Level 2 Safety Check: When KEY pattern is provided, check for existing translations
-            if (!string.IsNullOrWhiteSpace(settings.KeyPattern) && !settings.OnlyMissing && !settings.Overwrite)
-            {
-                var existingCount = 0;
+            var providerName = settings.Provider ?? config?.Translation?.DefaultProvider ?? "google";
+            var provider = TranslationProviderFactory.Create(providerName, config);
+            apiKeyForRedaction = ApiKeyResolver.GetApiKey(providerName, config);
 
-                foreach (var targetLang in targetLanguages)
-                {
-                    var targetLanguageInfo = languages.FirstOrDefault(f => f.Code == targetLang);
-                    if (targetLanguageInfo != null)
-                    {
-                        var targetFile = settings.ReadResourceFile(targetLanguageInfo);
-                        var targetDict = targetFile.Entries.ToDictionary(e => e.Key, e => e);
-
-                        foreach (var key in keysToTranslate)
-                        {
-                            if (targetDict.TryGetValue(key.Key, out var existing) && !string.IsNullOrWhiteSpace(existing.Value))
-                            {
-                                existingCount++;
-                            }
-                        }
-                    }
-                }
-
-                if (existingCount > 0)
-                {
-                    AnsiConsole.MarkupLine($"[yellow]Warning:[/] {existingCount} key(s) already have translations that will be overwritten.");
-                    AnsiConsole.MarkupLine("");
-
-                    if (!AnsiConsole.Confirm("Do you want to continue and overwrite existing translations?", false))
-                    {
-                        AnsiConsole.MarkupLine("");
-                        AnsiConsole.MarkupLine("[yellow]Translation cancelled.[/]");
-                        AnsiConsole.MarkupLine("Tip: Use [cyan]--overwrite[/] flag to skip this prompt, or [cyan]--only-missing[/] to translate only missing keys.");
-                        return 1;
-                    }
-                }
-            }
-
-            // Get provider
-            var providerName = settings.Provider ?? settings.LoadedConfiguration?.Translation?.DefaultProvider ?? "google";
-            var provider = CreateProvider(providerName, settings.LoadedConfiguration);
-
-            if (!provider.IsConfigured())
+            if (!settings.DryRun && !provider.IsConfigured())
             {
                 ShowProviderNotConfiguredError(providerName);
                 return 1;
             }
 
-            // Create translation cache
-            TranslationCache? cache = settings.NoCache ? null : new TranslationCache();
-
-            try
+            var sets = new List<TranslationResourceSet>
             {
-                // Translate
-                await AnsiConsole.Status()
-                    .Spinner(Spinner.Known.Dots)
-                    .StartAsync("Translating...", async ctx =>
-                    {
-                        await TranslateKeysAsync(
-                            settings,
-                            languages,
-                            keysToTranslate,
-                            targetLanguages,
-                            sourceLanguage,
-                            provider,
-                            cache,
-                            cancellationToken);
-                    });
-
-                if (!settings.DryRun)
+                new()
                 {
-                    AnsiConsole.MarkupLine("[green]✓ Translation completed successfully.[/]");
+                    Backend = settings.GetBackend(),
+                    Name = System.IO.Path.GetFileName(defaultLanguage.FilePath),
+                    Languages = languages
                 }
-                else
-                {
-                    AnsiConsole.MarkupLine("[yellow]Dry run completed. No changes were saved.[/]");
-                }
+            };
 
-                return 0;
-            }
-            finally
+            var options = new TranslationJobOptions
             {
-                cache?.Dispose();
+                SourceLanguage = sourceLanguage,
+                TargetLanguages = targetLanguages,
+                KeyFilter = BuildKeyFilter(settings.KeyPattern),
+                BatchSize = settings.BatchSize ?? config?.Translation?.BatchSize ?? 50,
+                MaxParallelLanguages = settings.Parallel ?? config?.Translation?.MaxParallelLanguages ?? 4,
+                Overwrite = !settings.OnlyMissing,
+                DryRun = settings.DryRun,
+                CreateBackups = !settings.NoBackup
+            };
+
+            using var cache = settings.NoCache || settings.DryRun ? null : new TranslationCache();
+            var runner = new TranslationJobRunner(provider, cache);
+
+            var result = await RunWithProgressAsync(runner, sets, options, json, cancellationToken);
+
+            if (json)
+            {
+                PrintJson(result, settings.DryRun);
             }
+            else
+            {
+                PrintSummary(result, settings.DryRun);
+            }
+
+            return result.Failures.Count > 0 ? 1 : 0;
         }
         catch (TranslationException ex)
         {
-            AnsiConsole.MarkupLine($"[red]Translation Error:[/] {ex.Message}");
+            AnsiConsole.MarkupLine($"[red]Translation Error:[/] {Markup.Escape(SecretRedactor.Redact(ex.Message, apiKeyForRedaction))}");
             if (ex.IsRetryable)
             {
                 AnsiConsole.MarkupLine("[yellow]This error may be temporary. Please try again.[/]");
@@ -231,33 +171,184 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
         }
         catch (Exception ex)
         {
-            AnsiConsole.MarkupLine($"[red]Error:[/] {ex.Message}");
+            AnsiConsole.MarkupLine($"[red]Error:[/] {Markup.Escape(SecretRedactor.Redact(ex.Message, apiKeyForRedaction))}");
             return 1;
         }
     }
 
-    private bool ValidateSettings(Settings settings)
+    private static async Task<TranslationJobResult> RunWithProgressAsync(
+        TranslationJobRunner runner,
+        List<TranslationResourceSet> sets,
+        TranslationJobOptions options,
+        bool json,
+        CancellationToken cancellationToken)
     {
-        // Provider validation happens in CreateProvider
-        return true;
+        // Machine-readable output: no progress at all on stdout
+        if (json)
+        {
+            return await runner.RunAsync(sets, options, null, cancellationToken);
+        }
+
+        // Plain line-based progress when output is redirected (CI, pipes, logs)
+        if (!AnsiConsole.Profile.Capabilities.Interactive || Console.IsOutputRedirected)
+        {
+            var lastLine = new Dictionary<string, DateTime>();
+            var progress = new SynchronousProgress<LanguageProgress>(p =>
+            {
+                var now = DateTime.UtcNow;
+                if (p.Done < p.Total && lastLine.TryGetValue(p.Language, out var last) && now - last < TimeSpan.FromSeconds(2))
+                {
+                    return;
+                }
+                lastLine[p.Language] = now;
+                Console.WriteLine($"[{p.Language}] {FormatProgress(p)}");
+            });
+            return await runner.RunAsync(sets, options, progress, cancellationToken);
+        }
+
+        TranslationJobResult? result = null;
+        await AnsiConsole.Progress()
+            .AutoClear(false)
+            .HideCompleted(false)
+            .Columns(new ProgressColumn[]
+            {
+                new TaskDescriptionColumn { Alignment = Justify.Left },
+                new ProgressBarColumn(),
+                new PercentageColumn()
+            })
+            .StartAsync(async ctx =>
+            {
+                var tasks = options.TargetLanguages.ToDictionary(
+                    l => l,
+                    l => ctx.AddTask(Markup.Escape($"{l,-6} waiting"), maxValue: 1));
+
+                var progress = new SynchronousProgress<LanguageProgress>(p =>
+                {
+                    if (!tasks.TryGetValue(p.Language, out var task))
+                    {
+                        return;
+                    }
+                    task.MaxValue = Math.Max(1, p.Total);
+                    task.Value = p.Total == 0 ? 1 : p.Done;
+                    task.Description = Markup.Escape($"{p.Language,-6} {FormatProgress(p)}");
+                });
+
+                result = await runner.RunAsync(sets, options, progress, cancellationToken);
+            });
+
+        return result!;
     }
 
-    private List<ResourceEntry> FilterKeys(List<ResourceEntry> entries, string? pattern)
+    /// <summary>
+    /// "120/846 texts · 12,345 chars · 3 req · ETA 0:35".
+    /// </summary>
+    internal static string FormatProgress(LanguageProgress p)
+    {
+        var eta = p.Eta.HasValue ? $"ETA {p.Eta.Value:m\\:ss}" : "ETA --:--";
+        var failed = p.Failed > 0 ? $" · {p.Failed} failed" : "";
+        return $"{p.Done}/{p.Total} texts · {p.CharactersSent:N0} chars · {p.Requests} req · {eta}{failed}";
+    }
+
+    private static void PrintSummary(TranslationJobResult result, bool dryRun)
+    {
+        foreach (var warning in result.Warnings)
+        {
+            AnsiConsole.MarkupLine($"[yellow]Warning:[/] {Markup.Escape(warning)}");
+        }
+
+        var table = new Table().Border(TableBorder.Rounded);
+        table.AddColumn("Language");
+        table.AddColumn(new TableColumn(dryRun ? "To translate" : "Translated").RightAligned());
+        table.AddColumn(new TableColumn("Skipped (done)").RightAligned());
+        table.AddColumn(new TableColumn("Failed").RightAligned());
+        table.AddColumn(new TableColumn("Requests").RightAligned());
+        table.AddColumn(new TableColumn("Characters").RightAligned());
+
+        foreach (var s in result.Languages)
+        {
+            table.AddRow(
+                s.Language,
+                (dryRun ? s.Total : s.Translated).ToString("N0"),
+                s.Skipped.ToString("N0"),
+                s.Failed > 0 ? $"[red]{s.Failed}[/]" : "0",
+                s.Requests.ToString("N0"),
+                s.Characters.ToString("N0"));
+        }
+
+        AnsiConsole.Write(table);
+
+        if (result.Failures.Count > 0)
+        {
+            AnsiConsole.MarkupLine($"[red]{result.Failures.Count} text(s) were not written:[/]");
+            foreach (var f in result.Failures)
+            {
+                var key = f.PluralCategory != null ? $"{f.Key} [[{f.PluralCategory}]]" : Markup.Escape(f.Key);
+                AnsiConsole.MarkupLine($"  [cyan]{Markup.Escape(f.Language)}[/] {Markup.Escape(f.File)} {key}: {Markup.Escape(f.Reason)}");
+            }
+        }
+
+        if (dryRun)
+        {
+            AnsiConsole.MarkupLine("[yellow]Dry run: no API calls were made and nothing was saved.[/]");
+        }
+        else if (result.Failures.Count == 0)
+        {
+            AnsiConsole.MarkupLine("[green]✓ Translation completed successfully.[/]");
+        }
+    }
+
+    private static void PrintJson(TranslationJobResult result, bool dryRun)
+    {
+        var payload = new
+        {
+            dryRun,
+            languages = result.Languages.Select(s => new
+            {
+                language = s.Language,
+                total = s.Total,
+                translated = s.Translated,
+                skipped = s.Skipped,
+                failed = s.Failed,
+                requests = s.Requests,
+                characters = s.Characters,
+                fromCache = s.FromCache
+            }),
+            failures = result.Failures.Select(f => new
+            {
+                language = f.Language,
+                file = f.File,
+                key = f.Key,
+                pluralCategory = f.PluralCategory,
+                source = f.SourceText,
+                translation = f.TranslatedText,
+                reason = f.Reason
+            }),
+            warnings = result.Warnings,
+            writtenFiles = result.WrittenFiles
+        };
+
+        Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        }));
+    }
+
+    internal static Func<string, bool>? BuildKeyFilter(string? pattern)
     {
         if (string.IsNullOrWhiteSpace(pattern) || pattern == "*")
         {
-            return entries;
+            return null;
         }
 
-        // Simple wildcard matching
         var regex = new System.Text.RegularExpressions.Regex(
             "^" + System.Text.RegularExpressions.Regex.Escape(pattern).Replace("\\*", ".*") + "$",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
-        return entries.Where(e => regex.IsMatch(e.Key)).ToList();
+        return key => regex.IsMatch(key);
     }
 
-    private List<string> DetermineTargetLanguages(Settings settings, List<LanguageInfo> resourceFiles)
+    private static List<string> DetermineTargetLanguages(Settings settings, List<LanguageInfo> resourceFiles)
     {
         if (!string.IsNullOrWhiteSpace(settings.TargetLanguages))
         {
@@ -270,356 +361,67 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
         return resourceFiles
             .Where(f => !f.IsDefault)
             .Select(f => f.Code)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
 
-    private string? DetermineSourceLanguage(Settings settings, LanguageInfo defaultLanguage)
+    private static string? DetermineSourceLanguage(Settings settings)
     {
-        // Priority 1: Explicit --source-language argument
         if (!string.IsNullOrWhiteSpace(settings.SourceLanguage))
         {
-            // User can specify "default" to explicitly use default language
-            if (settings.SourceLanguage.Equals("default", StringComparison.OrdinalIgnoreCase))
-            {
-                return null; // null means use default (auto-detect from default file)
-            }
-            return settings.SourceLanguage;
+            // "default" explicitly requests auto-detection from the default file
+            return settings.SourceLanguage.Equals("default", StringComparison.OrdinalIgnoreCase)
+                ? null
+                : settings.SourceLanguage;
         }
 
-        // Priority 2: DefaultLanguageCode from configuration
         if (!string.IsNullOrWhiteSpace(settings.LoadedConfiguration?.DefaultLanguageCode))
         {
             return settings.LoadedConfiguration.DefaultLanguageCode;
         }
 
-        // Priority 3: Fallback to auto-detect
-        // We return null which means auto-detect, and the provider will detect from the source text
         return null;
     }
 
-    private ITranslationProvider CreateProvider(string providerName, ConfigurationModel? config)
-    {
-        return TranslationProviderFactory.Create(providerName, config);
-    }
-
-    private async Task TranslateKeysAsync(
-        Settings settings,
-        List<LanguageInfo> languages,
-        List<ResourceEntry> keysToTranslate,
-        List<string> targetLanguages,
-        string? sourceLanguage,
-        ITranslationProvider provider,
-        TranslationCache? cache,
-        CancellationToken cancellationToken)
-    {
-        var batchSize = settings.BatchSize ?? settings.LoadedConfiguration?.Translation?.BatchSize ?? 10;
-        var totalKeys = keysToTranslate.Count * targetLanguages.Count;
-        var translated = 0;
-        var skipped = 0;
-
-        // Create a table to show results
-        var table = new Table();
-        table.Border(TableBorder.Rounded);
-        table.AddColumn("[cyan]Key[/]");
-        table.AddColumn("[cyan]Language[/]");
-        table.AddColumn("[cyan]Translation[/]");
-        table.AddColumn("[cyan]Status[/]");
-
-        foreach (var targetLang in targetLanguages)
-        {
-            // Find the target language resource file
-            var targetLanguageInfo = languages.FirstOrDefault(f => f.Code == targetLang);
-            if (targetLanguageInfo == null)
-            {
-                AnsiConsole.MarkupLine($"[yellow]Warning:[/] No resource file for language '{targetLang}'. Skipping.");
-                continue;
-            }
-
-            // Load target resource file
-            var targetFile = settings.ReadResourceFile(targetLanguageInfo);
-            var targetDict = targetFile.Entries.ToDictionary(e => e.Key, e => e);
-
-            foreach (var key in keysToTranslate)
-            {
-                // Check if already translated
-                if (settings.OnlyMissing &&
-                    targetDict.TryGetValue(key.Key, out var existing) &&
-                    !string.IsNullOrWhiteSpace(existing.Value))
-                {
-                    skipped++;
-                    continue;
-                }
-
-                try
-                {
-                    // Check if this is a plural key
-                    if (key.IsPlural && key.PluralForms != null && key.PluralForms.Count > 0)
-                    {
-                        var translatedForms = new Dictionary<string, string>();
-                        var anyFromCache = false;
-                        var anyFromApi = false;
-                        var isPo = settings.GetBackendName().Equals("po", StringComparison.OrdinalIgnoreCase);
-
-                        if (isPo && !string.IsNullOrEmpty(key.SourcePluralText))
-                        {
-                            // PO format: translate msgid (singular) and msgid_plural (plural) separately
-                            // msgid (Key) → "one" form
-                            // msgid_plural (SourcePluralText) → "other" and remaining forms
-
-                            // Translate singular (msgid → "one")
-                            var singularRequest = new TranslationRequest
-                            {
-                                SourceText = key.Key,
-                                SourceLanguage = sourceLanguage,
-                                TargetLanguage = targetLang,
-                                TargetLanguageName = targetLanguageInfo.Name,
-                                Context = $"Singular form of plural key"
-                            };
-
-                            TranslationResponse singularResponse;
-                            if (cache != null && cache.TryGet(singularRequest, provider.Name, out var cachedSingular))
-                            {
-                                singularResponse = cachedSingular!;
-                                anyFromCache = true;
-                            }
-                            else
-                            {
-                                singularResponse = await provider.TranslateAsync(singularRequest, cancellationToken);
-                                cache?.Store(singularRequest, singularResponse);
-                                anyFromApi = true;
-                            }
-                            translatedForms["one"] = singularResponse.TranslatedText;
-
-                            // Translate plural (msgid_plural → "other")
-                            var pluralRequest = new TranslationRequest
-                            {
-                                SourceText = key.SourcePluralText,
-                                SourceLanguage = sourceLanguage,
-                                TargetLanguage = targetLang,
-                                TargetLanguageName = targetLanguageInfo.Name,
-                                Context = $"Plural form of plural key"
-                            };
-
-                            TranslationResponse pluralResponse;
-                            if (cache != null && cache.TryGet(pluralRequest, provider.Name, out var cachedPlural))
-                            {
-                                pluralResponse = cachedPlural!;
-                                anyFromCache = true;
-                            }
-                            else
-                            {
-                                pluralResponse = await provider.TranslateAsync(pluralRequest, cancellationToken);
-                                cache?.Store(pluralRequest, pluralResponse);
-                                anyFromApi = true;
-                            }
-                            translatedForms["other"] = pluralResponse.TranslatedText;
-
-                            // For languages with more plural forms (few, many, zero, two),
-                            // copy the "other" form as a reasonable default
-                            foreach (var category in key.PluralForms.Keys)
-                            {
-                                if (!translatedForms.ContainsKey(category))
-                                {
-                                    // Use singular for "one", plural for everything else
-                                    translatedForms[category] = category == "one"
-                                        ? singularResponse.TranslatedText
-                                        : pluralResponse.TranslatedText;
-                                }
-                            }
-                        }
-                        else
-                        {
-                            // Non-PO formats: translate each plural form value directly
-                            foreach (var (formName, formValue) in key.PluralForms)
-                            {
-                                if (string.IsNullOrWhiteSpace(formValue))
-                                    continue;
-
-                                var request = new TranslationRequest
-                                {
-                                    SourceText = formValue,
-                                    SourceLanguage = sourceLanguage,
-                                    TargetLanguage = targetLang,
-                                    TargetLanguageName = targetLanguageInfo.Name,
-                                    Context = $"Plural form '{formName}' of key '{key.Key}'"
-                                };
-
-                                TranslationResponse response;
-
-                                if (cache != null && cache.TryGet(request, provider.Name, out var cachedResponse))
-                                {
-                                    response = cachedResponse!;
-                                    anyFromCache = true;
-                                }
-                                else
-                                {
-                                    response = await provider.TranslateAsync(request, cancellationToken);
-                                    cache?.Store(request, response);
-                                    anyFromApi = true;
-                                }
-
-                                translatedForms[formName] = response.TranslatedText;
-                            }
-                        }
-
-                        // Update or add entry with plural forms
-                        if (targetDict.ContainsKey(key.Key))
-                        {
-                            targetDict[key.Key].IsPlural = true;
-                            targetDict[key.Key].PluralForms = translatedForms;
-                            targetDict[key.Key].Value = translatedForms.GetValueOrDefault("other") ?? translatedForms.Values.FirstOrDefault() ?? "";
-                            // Preserve SourcePluralText for PO format round-trip
-                            targetDict[key.Key].SourcePluralText = key.SourcePluralText;
-                        }
-                        else
-                        {
-                            targetFile.Entries.Add(new ResourceEntry
-                            {
-                                Key = key.Key,
-                                Value = translatedForms.GetValueOrDefault("other") ?? translatedForms.Values.FirstOrDefault() ?? "",
-                                Comment = key.Comment,
-                                IsPlural = true,
-                                PluralForms = translatedForms,
-                                // Preserve SourcePluralText for PO format round-trip
-                                SourcePluralText = key.SourcePluralText
-                            });
-                        }
-
-                        // Add to results table
-                        var status = anyFromApi ? "[green]✓[/]" : (anyFromCache ? "[dim](cached)[/]" : "[dim]N/A[/]");
-                        var displayValue = $"[[plural]] {translatedForms.Count} forms";
-                        table.AddRow(
-                            key.Key.Length > 30 ? key.Key.Substring(0, 27) + "..." : key.Key,
-                            targetLang,
-                            displayValue,
-                            status);
-                    }
-                    else
-                    {
-                        // Regular (non-plural) translation
-                        // For PO format, the Key (msgid) IS the source text, not the Value (msgstr)
-                        var sourceText = settings.GetBackendName().Equals("po", StringComparison.OrdinalIgnoreCase)
-                            ? key.Key
-                            : (key.Value ?? string.Empty);
-
-                        var request = new TranslationRequest
-                        {
-                            SourceText = sourceText,
-                            SourceLanguage = sourceLanguage,
-                            TargetLanguage = targetLang,
-                            TargetLanguageName = targetLanguageInfo.Name
-                        };
-
-                        TranslationResponse response;
-
-                        if (cache != null && cache.TryGet(request, provider.Name, out var cachedResponse))
-                        {
-                            response = cachedResponse!;
-                        }
-                        else
-                        {
-                            response = await provider.TranslateAsync(request, cancellationToken);
-                            cache?.Store(request, response);
-                        }
-
-                        // Update or add entry
-                        if (targetDict.ContainsKey(key.Key))
-                        {
-                            targetDict[key.Key].Value = response.TranslatedText;
-                        }
-                        else
-                        {
-                            targetFile.Entries.Add(new ResourceEntry
-                            {
-                                Key = key.Key,
-                                Value = response.TranslatedText,
-                                Comment = key.Comment
-                            });
-                        }
-
-                        // Add to results table
-                        var status = response.FromCache ? "[dim](cached)[/]" : "[green]✓[/]";
-                        table.AddRow(
-                            key.Key.Length > 30 ? key.Key.Substring(0, 27) + "..." : key.Key,
-                            targetLang,
-                            response.TranslatedText.Length > 40 ? response.TranslatedText.Substring(0, 37) + "..." : response.TranslatedText,
-                            status);
-                    }
-
-                    translated++;
-                    targetFile.IsModified = true;  // Mark file as modified
-                }
-                catch (TranslationException ex)
-                {
-                    table.AddRow(
-                        key.Key.Length > 30 ? key.Key.Substring(0, 27) + "..." : key.Key,
-                        targetLang,
-                        "[dim]N/A[/]",
-                        $"[red]Error: {ex.ErrorCode}[/]");
-                }
-            }
-
-            // Create backup before saving (only if file was modified)
-            if (!settings.DryRun && !settings.NoBackup && targetFile.IsModified)
-            {
-                var backupManager = new BackupVersionManager(10);
-                var basePath = System.IO.Path.GetDirectoryName(targetLanguageInfo.FilePath) ?? Environment.CurrentDirectory;
-                await backupManager.CreateBackupAsync(targetLanguageInfo.FilePath, "translate", basePath);
-            }
-
-            // Save the updated resource file (only if modified)
-            if (!settings.DryRun && targetFile.IsModified)
-            {
-                settings.WriteResourceFile(targetFile);
-            }
-        }
-
-        // Show results
-        AnsiConsole.WriteLine();
-        AnsiConsole.Write(table);
-        AnsiConsole.WriteLine();
-
-        if (skipped > 0)
-        {
-            AnsiConsole.MarkupLine($"Translated [cyan]{translated}[/] of [cyan]{totalKeys}[/] keys ([dim]{skipped} already had translations[/]).");
-        }
-        else
-        {
-            AnsiConsole.MarkupLine($"Translated [cyan]{translated}[/] of [cyan]{totalKeys}[/] keys.");
-        }
-    }
-
-    private void ShowProviderNotConfiguredError(string provider)
+    private static void ShowProviderNotConfiguredError(string provider)
     {
         AnsiConsole.MarkupLine($"[red]Error:[/] Provider '[cyan]{provider}[/]' is not configured.");
         AnsiConsole.WriteLine();
         AnsiConsole.MarkupLine("[yellow]To configure the provider:[/]");
         AnsiConsole.WriteLine();
 
-        AnsiConsole.MarkupLine("[cyan]1. Environment variable (recommended):[/]");
+        AnsiConsole.MarkupLine("[cyan]1. Secure credential store (recommended):[/]");
+        AnsiConsole.MarkupLine($"   lrm config set-api-key --provider {provider} --key \"your-key\"");
+        AnsiConsole.WriteLine();
+
+        AnsiConsole.MarkupLine("[cyan]2. Environment variable:[/]");
         if (OperatingSystem.IsWindows())
         {
             AnsiConsole.MarkupLine($"   PowerShell: $env:LRM_{provider.ToUpperInvariant()}_API_KEY=\"your-key\"");
-            AnsiConsole.MarkupLine($"   CMD: set LRM_{provider.ToUpperInvariant()}_API_KEY=your-key");
         }
         else
         {
             AnsiConsole.MarkupLine($"   export LRM_{provider.ToUpperInvariant()}_API_KEY=\"your-key\"");
         }
-        AnsiConsole.WriteLine();
+    }
+}
 
-        AnsiConsole.MarkupLine("[cyan]2. Secure credential store:[/]");
-        AnsiConsole.MarkupLine($"   lrm config set-api-key --provider {provider} --key \"your-key\"");
-        AnsiConsole.WriteLine();
+/// <summary>
+/// IProgress that invokes the handler synchronously under a lock (Progress&lt;T&gt; posts to the
+/// thread pool in console apps, which reorders updates).
+/// </summary>
+internal sealed class SynchronousProgress<T> : IProgress<T>
+{
+    private readonly Action<T> _handler;
+    private readonly object _lock = new();
 
-        AnsiConsole.MarkupLine("[cyan]3. Configuration file:[/]");
-        AnsiConsole.MarkupLine("   Add to lrm.json:");
-        AnsiConsole.MarkupLine("   {");
-        AnsiConsole.MarkupLine("     \"Translation\": {");
-        AnsiConsole.MarkupLine("       \"ApiKeys\": {");
-        AnsiConsole.MarkupLine($"         \"{provider.Substring(0, 1).ToUpper() + provider.Substring(1)}\": \"your-api-key\"");
-        AnsiConsole.MarkupLine("       }");
-        AnsiConsole.MarkupLine("     }");
-        AnsiConsole.MarkupLine("   }");
+    public SynchronousProgress(Action<T> handler) => _handler = handler;
+
+    public void Report(T value)
+    {
+        lock (_lock)
+        {
+            _handler(value);
+        }
     }
 }
