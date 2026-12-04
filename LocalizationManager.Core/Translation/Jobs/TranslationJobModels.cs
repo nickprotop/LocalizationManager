@@ -91,6 +91,32 @@ public sealed class TranslationJobOptions
     /// </summary>
     public IReadOnlyList<string>? DoNotTranslateTerms { get; init; }
 
+    /// <summary>
+    /// Formality per target language ("less", "more", "default"); key "*" applies to all others.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? Formality { get; init; }
+
+    /// <summary>Formality for a target language: exact code, then base code, then "*".</summary>
+    public string? GetFormality(string language)
+    {
+        if (Formality == null || Formality.Count == 0)
+        {
+            return null;
+        }
+
+        var normalized = language.Replace('_', '-');
+        var baseCode = normalized.Split('-')[0];
+        foreach (var candidate in new[] { language, normalized, baseCode, "*" })
+        {
+            var match = Formality.FirstOrDefault(kv => kv.Key.Equals(candidate, StringComparison.OrdinalIgnoreCase));
+            if (match.Key != null)
+            {
+                return match.Value;
+            }
+        }
+        return null;
+    }
+
     /// <summary>How context is attached to requests (default: Auto).</summary>
     public ContextMode ContextMode { get; init; } = ContextMode.Auto;
 

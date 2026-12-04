@@ -256,7 +256,7 @@ public class DeepLProvider : ITranslationProvider, ITranslationProviderFeatures
     /// apply where the target language supports formality and are ignored elsewhere (e.g. Greek)
     /// instead of failing the request.
     /// </summary>
-    internal static Formality? ParseFormality(string? value)
+    public static Formality? ParseFormality(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
         {

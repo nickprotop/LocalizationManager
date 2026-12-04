@@ -70,6 +70,10 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
         [Description("Target languages translated at the same time (default: 4 or Translation.MaxParallelLanguages)")]
         public int? Parallel { get; set; }
 
+        [CommandOption("--formality <VALUE>")]
+        [Description("Formality for all target languages: less, more, default (DeepL). Overrides Translation.Formality")]
+        public string? Formality { get; set; }
+
         [CommandOption("--context-mode <MODE>")]
         [Description("Context sent with requests: auto (default), always, file, off")]
         public string? ContextMode { get; set; }
@@ -149,6 +153,7 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
                 Overwrite = settings.Overwrite,
                 DryRun = settings.DryRun,
                 CreateBackups = !settings.NoBackup,
+                Formality = ResolveFormality(settings.Formality, config?.Translation?.Formality),
                 ContextMode = ParseContextMode(settings.ContextMode ?? config?.Translation?.ContextMode),
                 ContextFile = LoadContextFile(settings)
             };
@@ -342,6 +347,24 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
             WriteIndented = true,
             Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         }));
+    }
+
+    /// <summary>
+    /// CLI --formality applies to every language; otherwise the per-language config is used.
+    /// Values are validated up front so a typo fails before any request is sent.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string>? ResolveFormality(string? cli, Dictionary<string, string>? configured)
+    {
+        var map = !string.IsNullOrWhiteSpace(cli)
+            ? new Dictionary<string, string> { ["*"] = cli }
+            : configured;
+
+        foreach (var value in map?.Values ?? Enumerable.Empty<string>())
+        {
+            Core.Translation.Providers.DeepLProvider.ParseFormality(value);
+        }
+
+        return map;
     }
 
     internal static ContextMode ParseContextMode(string? value)

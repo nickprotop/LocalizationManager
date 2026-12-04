@@ -296,6 +296,7 @@ public sealed class TranslationJobRunner
                     SourceText = protect ? _protector.Protect(sourceText) : sourceText,
                     ProtectedXml = protect,
                     Context = context,
+                    Formality = options.GetFormality(t.File.Language.Code),
                     SourceLanguage = options.SourceLanguage,
                     TargetLanguage = t.File.Language.Code,
                     TargetLanguageName = t.File.Language.Name

@@ -133,6 +133,13 @@ public class TranslationConfiguration
     public string? ContextMode { get; set; }
 
     /// <summary>
+    /// Formality per target language: "less", "more" or "default" (DeepL). Use "*" for all
+    /// languages, e.g. { "*": "less" } or { "de": "less", "fr": "less" }. Languages without
+    /// formality support in DeepL (e.g. Greek) are translated normally instead of failing.
+    /// </summary>
+    public Dictionary<string, string>? Formality { get; set; }
+
+    /// <summary>
     /// Project context file (JSON with "project" and "keys", or plain text). Relative paths are
     /// resolved against the lrm.json directory. Default: lrm-context.json if present.
     /// </summary>
