@@ -27,6 +27,34 @@ public sealed class TranslationResourceSet
     /// backend cannot create one (the language is then skipped for this set).
     /// </summary>
     public Func<string, string?>? TargetPathResolver { get; init; }
+
+    /// <summary>
+    /// Creates a set for a backend. For Android and iOS, files for languages that do not exist yet
+    /// are created next to the source file (values-xx/, xx.lproj/).
+    /// </summary>
+    public static TranslationResourceSet Create(IResourceBackend backend, List<LanguageInfo> languages)
+    {
+        var source = languages.First(l => l.IsDefault).FilePath;
+        var fileName = System.IO.Path.GetFileName(source);
+        var root = System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(source));
+
+        Func<string, string?>? resolver = backend.Name.ToLowerInvariant() switch
+        {
+            "android" when root != null => code => System.IO.Path.Combine(
+                root, Backends.Android.AndroidCultureMapper.CodeToFolder(code), fileName),
+            "ios" when root != null => code => System.IO.Path.Combine(
+                root, Backends.iOS.IosCultureMapper.CodeToLproj(code), fileName),
+            _ => null
+        };
+
+        return new TranslationResourceSet
+        {
+            Backend = backend,
+            Name = fileName,
+            Languages = languages,
+            TargetPathResolver = resolver
+        };
+    }
 }
 
 /// <summary>
@@ -62,6 +90,12 @@ public sealed class TranslationJobOptions
     /// Terms (product and feature names) that are kept verbatim: protected like placeholders.
     /// </summary>
     public IReadOnlyList<string>? DoNotTranslateTerms { get; init; }
+
+    /// <summary>How context is attached to requests (default: Auto).</summary>
+    public ContextMode ContextMode { get; init; } = ContextMode.Auto;
+
+    /// <summary>Project context and per-key notes (lrm-context.json).</summary>
+    public TranslationContextFile? ContextFile { get; init; }
 
     /// <summary>Create a backup of each target file before its first write.</summary>
     public bool CreateBackups { get; init; } = true;

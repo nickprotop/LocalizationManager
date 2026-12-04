@@ -63,6 +63,27 @@ public class TranslateCommandIntegrationTests : IDisposable
     }
 
     [Fact]
+    public void Translate_PicksUpContextFileFromResourcePath()
+    {
+        _res.Write("values", "strings.xml", "<resources>\n    <string name=\"skip\">Skip</string>\n</resources>");
+        System.IO.File.WriteAllText(System.IO.Path.Combine(_res.ResPath, "lrm-context.json"),
+            "{ \"project\": \"TaskRhythm planner\", \"keys\": { \"skip\": \"Button: skip this step\" } }");
+
+        Assert.Equal(0, Run("--target-languages", "el"));
+
+        var context = Assert.Single(_deepl.Calls).Get("context");
+        Assert.Contains("TaskRhythm planner", context);
+        Assert.Contains("Button: skip this step", context);
+    }
+
+    [Fact]
+    public void Translate_UnknownContextMode_Fails()
+    {
+        _res.WriteStrings(1);
+        Assert.Equal(1, Run("--target-languages", "de", "--context-mode", "sometimes"));
+    }
+
+    [Fact]
     public void FormatProgress_ShowsDoneTotalCharactersRequestsAndEta()
     {
         var line = TranslateCommand.FormatProgress(new LanguageProgress(

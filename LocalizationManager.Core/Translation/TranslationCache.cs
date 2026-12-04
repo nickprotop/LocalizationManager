@@ -181,6 +181,13 @@ public class TranslationCache : IDisposable
     {
         // Generate a unique cache key based on request parameters
         var keyComponents = $"{provider}|{request.SourceText}|{request.SourceLanguage ?? "auto"}|{request.TargetLanguage}";
+
+        // Options that change the translation are part of the key; plain requests keep their old keys
+        if (!string.IsNullOrEmpty(request.Context) || !string.IsNullOrEmpty(request.Formality) ||
+            !string.IsNullOrEmpty(request.GlossaryId) || request.ProtectedXml)
+        {
+            keyComponents += $"|ctx:{request.Context}|f:{request.Formality}|g:{request.GlossaryId}|x:{request.ProtectedXml}";
+        }
         var keyBytes = Encoding.UTF8.GetBytes(keyComponents);
         var hashBytes = SHA256.HashData(keyBytes);
         return Convert.ToHexString(hashBytes);

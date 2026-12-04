@@ -54,7 +54,7 @@ public class TranslationJobResumeTests : IDisposable
 
         var call = Assert.Single(handler.Calls);
         Assert.Equal(20, call.Texts.Count);
-        Assert.Equal("Text number 100", call.Texts[0]);
+        Assert.Equal("Text number 100 for the sample", call.Texts[0]);
         Assert.Equal(100, result.Languages[0].Skipped);
         Assert.Equal(20, result.Languages[0].Translated);
 

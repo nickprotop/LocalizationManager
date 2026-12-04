@@ -126,6 +126,19 @@ public class TranslationConfiguration
     public int MaxParallelLanguages { get; set; } = 4;
 
     /// <summary>
+    /// How context is sent with translation requests: "auto" (default), "always", "file" or "off".
+    /// auto: short, commented and plural strings get their own request with key name, comment and
+    /// file name as context; other strings are batched with the file/project context.
+    /// </summary>
+    public string? ContextMode { get; set; }
+
+    /// <summary>
+    /// Project context file (JSON with "project" and "keys", or plain text). Relative paths are
+    /// resolved against the lrm.json directory. Default: lrm-context.json if present.
+    /// </summary>
+    public string? ContextFile { get; set; }
+
+    /// <summary>
     /// Whether to use the secure credential store for API keys.
     /// When enabled, API keys can be stored encrypted in the user's application data directory.
     /// Default: false

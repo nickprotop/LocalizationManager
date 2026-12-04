@@ -207,6 +207,11 @@ public sealed class TranslationJobRunner
     private IEnumerable<TranslationUnit> BuildUnits(TargetState target, TranslationJobOptions options, LanguageSummary summary)
     {
         var isPo = target.Set.Backend.Name.Equals("po", StringComparison.OrdinalIgnoreCase);
+        var sharedContext = options.ContextMode == ContextMode.Off
+            ? null
+            : TranslationContextBuilder.Shared(options.ContextFile, target.Set.Name, target.Set.Backend.Name);
+        // Providers that send one text per request get full per-string context for free
+        var mode = options.ContextMode != ContextMode.Off && Features == null ? ContextMode.Always : options.ContextMode;
 
         foreach (var entry in target.Source.Entries)
         {
@@ -274,6 +279,11 @@ public sealed class TranslationJobRunner
         TranslationUnit CreateUnit(TargetState t, ResourceEntry entry, string? category, string sourceText)
         {
             var protect = Features?.SupportsProtectedXml == true;
+            var plural = category != null;
+            var context = sharedContext != null &&
+                          TranslationContextBuilder.NeedsOwnContext(mode, entry, _protector.StripTokens(sourceText), options.ContextFile, plural)
+                ? TranslationContextBuilder.ForEntry(sharedContext, entry, options.ContextFile, plural)
+                : sharedContext;
             return new TranslationUnit
             {
                 Target = t,
@@ -285,6 +295,7 @@ public sealed class TranslationJobRunner
                 {
                     SourceText = protect ? _protector.Protect(sourceText) : sourceText,
                     ProtectedXml = protect,
+                    Context = context,
                     SourceLanguage = options.SourceLanguage,
                     TargetLanguage = t.File.Language.Code,
                     TargetLanguageName = t.File.Language.Name

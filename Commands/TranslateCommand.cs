@@ -70,6 +70,14 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
         [Description("Target languages translated at the same time (default: 4 or Translation.MaxParallelLanguages)")]
         public int? Parallel { get; set; }
 
+        [CommandOption("--context-mode <MODE>")]
+        [Description("Context sent with requests: auto (default), always, file, off")]
+        public string? ContextMode { get; set; }
+
+        [CommandOption("--context-file <PATH>")]
+        [Description("Project context file (default: lrm-context.json next to lrm.json or in the resource path)")]
+        public string? ContextFile { get; set; }
+
         [CommandOption("--no-backup")]
         [Description("Skip creating backups before translating")]
         public bool NoBackup { get; set; }
@@ -128,12 +136,7 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
 
             var sets = new List<TranslationResourceSet>
             {
-                new()
-                {
-                    Backend = settings.GetBackend(),
-                    Name = System.IO.Path.GetFileName(defaultLanguage.FilePath),
-                    Languages = languages
-                }
+                TranslationResourceSet.Create(settings.GetBackend(), languages)
             };
 
             var options = new TranslationJobOptions
@@ -145,7 +148,9 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
                 MaxParallelLanguages = settings.Parallel ?? config?.Translation?.MaxParallelLanguages ?? 4,
                 Overwrite = settings.Overwrite,
                 DryRun = settings.DryRun,
-                CreateBackups = !settings.NoBackup
+                CreateBackups = !settings.NoBackup,
+                ContextMode = ParseContextMode(settings.ContextMode ?? config?.Translation?.ContextMode),
+                ContextFile = LoadContextFile(settings)
             };
 
             using var cache = settings.NoCache || settings.DryRun ? null : new TranslationCache();
@@ -337,6 +342,51 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
             WriteIndented = true,
             Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         }));
+    }
+
+    internal static ContextMode ParseContextMode(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return Core.Translation.Jobs.ContextMode.Auto;
+        }
+
+        return Enum.TryParse<ContextMode>(value, ignoreCase: true, out var mode)
+            ? mode
+            : throw new ArgumentException($"Unknown context mode '{value}'. Use auto, always, file or off.");
+    }
+
+    private static TranslationContextFile? LoadContextFile(Settings settings)
+    {
+        var path = ResolveProjectFile(settings, settings.ContextFile ?? settings.LoadedConfiguration?.Translation?.ContextFile,
+            TranslationContextFile.DefaultFileName);
+        return path == null ? null : TranslationContextFile.Load(path);
+    }
+
+    /// <summary>
+    /// Resolves a project file: an explicit path (relative to lrm.json's folder, then the current
+    /// directory) must exist; otherwise the default name is looked up next to lrm.json and in the
+    /// resource path.
+    /// </summary>
+    internal static string? ResolveProjectFile(BaseCommandSettings settings, string? configured, string defaultName)
+    {
+        var configDir = settings.LoadedConfigurationPath != null
+            ? System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(settings.LoadedConfigurationPath))
+            : null;
+
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            var candidates = System.IO.Path.IsPathRooted(configured)
+                ? new[] { configured }
+                : new[] { configDir != null ? System.IO.Path.Combine(configDir, configured) : null, System.IO.Path.GetFullPath(configured) };
+            return candidates.FirstOrDefault(c => c != null && System.IO.File.Exists(c))
+                ?? throw new System.IO.FileNotFoundException($"File not found: {configured}");
+        }
+
+        return new[] { configDir, settings.GetResourcePath() }
+            .Where(d => d != null)
+            .Select(d => System.IO.Path.Combine(d!, defaultName))
+            .FirstOrDefault(System.IO.File.Exists);
     }
 
     internal static Func<string, bool>? BuildKeyFilter(string? pattern)

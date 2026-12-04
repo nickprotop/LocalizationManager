@@ -64,6 +64,11 @@ public sealed class PlaceholderProtector
             : _tokenRegex.Matches(text).Select(m => m.Value).ToList();
 
     /// <summary>
+    /// The text with all protected tokens replaced by a space.
+    /// </summary>
+    public string StripTokens(string text) => _tokenRegex.Replace(text, " ");
+
+    /// <summary>
     /// True when the text has nothing to translate besides tokens, whitespace, digits and punctuation.
     /// </summary>
     public bool HasTranslatableContent(string text)

@@ -44,7 +44,7 @@ public sealed class AndroidResFixture : IDisposable
         var sb = new StringBuilder("<resources>\n");
         for (var i = 0; i < count; i++)
         {
-            sb.AppendLine($"    <string name=\"key_{i}\">Text number {i}</string>");
+            sb.AppendLine($"    <string name=\"key_{i}\">Text number {i} for the sample</string>");
         }
         sb.AppendLine("</resources>");
         Write("values", file, sb.ToString());

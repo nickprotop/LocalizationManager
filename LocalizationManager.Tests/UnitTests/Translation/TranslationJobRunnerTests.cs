@@ -101,7 +101,7 @@ public class TranslationJobRunnerTests : IDisposable
             Assert.All(mine, r => Assert.Equal(120, r.Total));
             var last = mine.Last();
             Assert.Equal(3, last.Requests);
-            Assert.Equal(Enumerable.Range(0, 120).Sum(i => $"Text number {i}".Length), last.CharactersSent);
+            Assert.Equal(Enumerable.Range(0, 120).Sum(i => $"Text number {i} for the sample".Length), last.CharactersSent);
             Assert.Equal(TimeSpan.Zero, last.Eta);
         }
     }

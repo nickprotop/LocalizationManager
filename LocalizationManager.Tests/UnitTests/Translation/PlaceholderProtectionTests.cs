@@ -110,12 +110,16 @@ public class PlaceholderProtectionJobTests : IDisposable
         var result = await new TranslationJobRunner(FakeDeepLHandler.CreateProvider(handler))
             .RunAsync(new[] { _res.Set() }, Options());
 
-        var call = Assert.Single(handler.Calls);
-        Assert.Equal("xml", call.Get("tag_handling"));
-        Assert.Equal("x", call.Get("ignore_tags"));
-        Assert.Contains("Hello <x>%1$s</x>, you have <x>%2$d</x> tasks", call.Texts);
+        Assert.All(handler.Calls, call =>
+        {
+            Assert.Equal("xml", call.Get("tag_handling"));
+            Assert.Equal("x", call.Get("ignore_tags"));
+        });
+        var texts = handler.Calls.SelectMany(c => c.Texts).ToList();
+        Assert.Contains("Hello <x>%1$s</x>, you have <x>%2$d</x> tasks", texts);
         // "%1$d / %2$d" has nothing to translate: not sent, copied as is
-        Assert.DoesNotContain(call.Texts, t => t.Contains(" / "));
+        Assert.DoesNotContain(texts, t => t.Contains(" / "));
+        Assert.Equal(3, texts.Count);
         Assert.Equal(4, result.Languages[0].Translated);
 
         var de = _res.Read("values-de", "strings.xml");
