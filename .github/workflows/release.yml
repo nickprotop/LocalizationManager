@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write  # OIDC token for NuGet trusted publishing
 
 jobs:
   release:
@@ -74,9 +75,7 @@ jobs:
       # NuGet Packages
       # ═══════════════════════════════════════════════════════════════
 
-      - name: Build and push NuGet packages
-        env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+      - name: Build NuGet packages
         run: |
           VERSION=${{ steps.version.outputs.version }}
 
@@ -97,7 +96,19 @@ jobs:
           echo "Generated NuGet packages:"
           ls -la ./nupkg/*.nupkg
 
-          # Push to NuGet.org
+      # Trusted publishing: exchange the GitHub OIDC token for a short-lived (1 h) nuget.org API key.
+      # Requires a Trusted Publishing policy on nuget.org for this repository and workflow file
+      # (release.yml) and the NUGET_USER secret (nuget.org profile name, not the email address).
+      - name: NuGet login (OIDC → temporary API key)
+        uses: NuGet/login@v1
+        id: nuget-login
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      - name: Push NuGet packages
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        run: |
           for pkg in ./nupkg/*.nupkg; do
             echo "Pushing $pkg..."
             dotnet nuget push "$pkg" \
