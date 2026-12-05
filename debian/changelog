@@ -1,7 +1,5 @@
-lrm (0.7.18-1) noble; urgency=medium
+lrm (0.7.19-1) noble; urgency=medium
 
-  * Fixed: fix(android): escape strings the way aapt2 expects and keep inline markup\n- fix(android): skip non-translatable strings when translating\n- fix(install): correct binary path in install script and docs (issue #8)\n- fix(cli): backend auto-detection + quiet view --count probe + louder no-files error\n
-  * Added: feat(cli): dry-run cost estimate and `lrm usage` for DeepL quota\n- feat(build): show supported formats in --version and verify fresh builds\n- feat(translate): project glossary with do-not-translate terms and DeepL glossaries\n- feat(translate): translate several Android/iOS resource files in one run\n- feat(translate): per-language formality from the project config\n- feat(translate): send DeepL context from comments, key names and a context file\n- feat(translate): give plurals the target language's CLDR quantities\n- feat(translate): protect placeholders and reject translations that lose them\n- feat(translate): show per-language progress with characters and ETA\n- feat(translate): save after every batch and resume interrupted runs\n- feat(translate): batch DeepL requests and translate languages in parallel\n
-  * Changed: docs(completion): zsh completion for new translate options and `usage`\n- docs: document batched/resumable translation, DeepL options and `lrm usage`\n- docs(readme): add uninstall command\n
+  * Release version 0.7.19
 
- -- Nikolaos Protopapas <nikolaos.protopapas@gmail.com>  Sat, 05 Dec 2026 00:24:15 +0200
+ -- Nikolaos Protopapas <nikolaos.protopapas@gmail.com>  Sat, 05 Dec 2026 20:08:37 +0200
