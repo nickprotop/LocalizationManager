@@ -135,6 +135,7 @@ DESCRIPTION="Self-contained LRM package (no .NET runtime required)
  No additional dependencies required."
 
 # Create control file
+# Depends: self-contained .NET still loads ICU and OpenSSL from the system at runtime
 cat > "$PKG_DIR/DEBIAN/control" <<EOF
 Package: $PKG_NAME
 Version: $DEBIAN_VERSION
@@ -143,6 +144,7 @@ Priority: optional
 Architecture: $ARCH
 Maintainer: Nikolaos Protopapas <nikolaos.protopapas@gmail.com>
 Installed-Size: $INSTALLED_SIZE
+Depends: libc6 (>= 2.34), libgcc-s1, libstdc++6, libicu78 | libicu77 | libicu76 | libicu74 | libicu72 | libicu71 | libicu70 | libicu67 | libicu66, libssl3t64 | libssl3
 Homepage: https://github.com/nickprotop/LocalizationManager
 Description: $DESCRIPTION
 EOF

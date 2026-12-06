@@ -60,33 +60,37 @@ echo -e "${YELLOW}Creating source tarball...${NC}"
 SRC_DIR="$BUILD_DIR/${PACKAGE_NAME}-${VERSION}"
 mkdir -p "$SRC_DIR"
 
-# Copy source files (exclude build artifacts, .git, etc.)
-rsync -a \
-    --exclude='.git' \
-    --exclude='.github' \
-    --exclude='bin' \
-    --exclude='obj' \
-    --exclude='publish' \
-    --exclude='*.user' \
-    --exclude='*.suo' \
-    --exclude='.vs' \
-    --exclude='.vscode' \
-    --exclude='*.deb' \
-    --exclude='*.tar.gz' \
-    --exclude='*.tar.xz' \
-    --exclude='*.dsc' \
-    --exclude='*.changes' \
-    --exclude='*.build' \
-    --exclude='*.buildinfo' \
-    --exclude='debian/build' \
-    --exclude='debian/lrm' \
-    --exclude='debian/lrm-standalone' \
-    --exclude='debian/files' \
-    --exclude='debian/.debhelper' \
-    --exclude='debian/*.debhelper' \
-    --exclude='debian/*.log' \
-    --exclude='debian/*.substvars' \
-    "$SCRIPT_DIR/" "$SRC_DIR/"
+# Copy the files tracked by git (no build output, local scratch folders or node_modules)
+git -C "$SCRIPT_DIR" ls-files -z | rsync -a --from0 --files-from=- "$SCRIPT_DIR/" "$SRC_DIR/"
+
+# Vendor NuGet packages: Launchpad builders have no network access, so the source
+# package carries every package `dotnet publish` needs (as .nupkg files in nuget-packages/,
+# used by debian/nuget.offline.config). Restore runs with Ubuntu's own dotnet-sdk-10.0 on
+# the target series, publishing for the SDK's runtime like debian/rules does, so the set
+# matches what the builders resolve. PPA_RIDS lists the runtime identifiers to vendor runtime
+# packs for: one per architecture the PPA builds (debian/control Architecture).
+PPA_SERIES_IMAGE="${PPA_SERIES_IMAGE:-ubuntu:24.04}"
+PPA_RIDS="${PPA_RIDS:-linux-x64}"
+echo -e "${BLUE}Vendoring NuGet packages with dotnet-sdk-10.0 from ${PPA_SERIES_IMAGE}...${NC}"
+if ! command -v docker &> /dev/null; then
+    echo -e "${RED}✗ docker is required to vendor NuGet packages for the offline PPA build${NC}"
+    exit 1
+fi
+docker run --rm -v "$SRC_DIR:/src" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e PPA_RIDS="$PPA_RIDS" "$PPA_SERIES_IMAGE" bash -euc '
+    export DEBIAN_FRONTEND=noninteractive DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends dotnet-sdk-10.0 ca-certificates > /dev/null
+    export NUGET_PACKAGES=/tmp/nuget-cache
+    for rid in $PPA_RIDS; do
+        dotnet restore /src/LocalizationManager.csproj -r "$rid" \
+            -p:SelfContained=true -p:PublishSingleFile=true
+    done
+    mkdir -p /src/nuget-packages
+    find /tmp/nuget-cache -name "*.nupkg" -exec cp {} /src/nuget-packages/ \;
+    find /src -type d \( -name bin -o -name obj \) -prune -exec rm -rf {} +
+    chown -R "$HOST_UID:$HOST_GID" /src
+'
+echo -e "${GREEN}✓ Vendored $(ls "$SRC_DIR/nuget-packages" | wc -l) NuGet packages ($(du -sh "$SRC_DIR/nuget-packages" | cut -f1))${NC}"
 
 # Create .orig.tar.gz
 cd "$BUILD_DIR"

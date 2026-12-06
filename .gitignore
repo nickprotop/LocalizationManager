@@ -531,3 +531,7 @@ vscode-extension/package-lock.json
 
 # Superpowers scratch state
 .superpowers/
+
+# Offline PPA build (build-source-package.sh / debian/rules)
+/nuget-packages/
+/debian/dotnet-home/

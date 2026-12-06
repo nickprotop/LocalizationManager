@@ -50,6 +50,8 @@ sudo apt-get install \
     zip
 ```
 
+`build-source-package.sh` also needs **Docker** (see [Offline build on Launchpad](#offline-build-on-launchpad)).
+
 ### GPG Key Setup
 
 You need a GPG key for signing packages for PPA upload:
@@ -147,6 +149,38 @@ Create source package for Launchpad:
 
 ```bash
 ./build.sh --source
+```
+
+#### Offline build on Launchpad
+
+Launchpad builders have **no network access**, so `dotnet publish` cannot download NuGet
+packages there. `build-source-package.sh` therefore:
+
+1. Copies only the files tracked by git into the source tree.
+2. Runs `dotnet restore` in an `ubuntu:24.04` container with Ubuntu's own `dotnet-sdk-10.0`
+   (the SDK the builders install) and puts every `.nupkg` it needs into `nuget-packages/` in
+   the `.orig.tar.gz`, including the `linux-x64` runtime and apphost packs.
+3. `debian/rules` restores only from that folder (`debian/nuget.offline.config`) and keeps
+   `HOME` and all dotnet/NuGet caches inside `debian/dotnet-home`. Launchpad's `HOME` does not
+   exist, and the dotnet CLI fails without a writable one.
+
+Overrides: `PPA_SERIES_IMAGE` (default `ubuntu:24.04`) and `PPA_RIDS` (default `linux-x64`).
+The PPA builds amd64 only. To add arm64, enable it on the PPA, add `linux-arm64` to `PPA_RIDS`
+and add `arm64` to `Architecture` in `debian/control`.
+
+To reproduce a Launchpad build locally without network:
+
+```bash
+# Image with Ubuntu's SDK (needs network once)
+docker build -t lrm-noble-build - <<'DOCKERFILE'
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y dotnet-sdk-10.0 debhelper dpkg-dev
+DOCKERFILE
+
+# Build the binary package from the source package with networking disabled
+docker run --rm --network none -v "$PWD/publish/source:/w" lrm-noble-build bash -c '
+  cd /tmp && dpkg-source -x /w/lrm_*.dsc && cd lrm-*/ &&
+  HOME=/nonexistent dpkg-buildpackage -b -us -uc -d && ls -l ../*.deb'
 ```
 
 ### 2. Sign the Source Package
