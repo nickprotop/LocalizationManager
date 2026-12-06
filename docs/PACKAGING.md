@@ -159,14 +159,14 @@ packages there. `build-source-package.sh` therefore:
 1. Copies only the files tracked by git into the source tree.
 2. Runs `dotnet restore` in an `ubuntu:24.04` container with Ubuntu's own `dotnet-sdk-10.0`
    (the SDK the builders install) and puts every `.nupkg` it needs into `nuget-packages/` in
-   the `.orig.tar.gz`, including the `linux-x64` runtime and apphost packs.
+   the `.orig.tar.gz`, including the `linux-x64` and `linux-arm64` runtime and apphost packs.
 3. `debian/rules` restores only from that folder (`debian/nuget.offline.config`) and keeps
    `HOME` and all dotnet/NuGet caches inside `debian/dotnet-home`. Launchpad's `HOME` does not
    exist, and the dotnet CLI fails without a writable one.
 
-Overrides: `PPA_SERIES_IMAGE` (default `ubuntu:24.04`) and `PPA_RIDS` (default `linux-x64`).
-The PPA builds amd64 only. To add arm64, enable it on the PPA, add `linux-arm64` to `PPA_RIDS`
-and add `arm64` to `Architecture` in `debian/control`.
+Overrides: `PPA_SERIES_IMAGE` (default `ubuntu:24.04`) and `PPA_RIDS` (default
+`linux-x64 linux-arm64`, one per architecture in `debian/control`). arm64 builds also need the
+arm64 processor enabled on the PPA (Launchpad: *Change details* → *Processors*).
 
 To reproduce a Launchpad build locally without network:
 

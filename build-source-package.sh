@@ -70,7 +70,7 @@ git -C "$SCRIPT_DIR" ls-files -z | rsync -a --from0 --files-from=- "$SCRIPT_DIR/
 # matches what the builders resolve. PPA_RIDS lists the runtime identifiers to vendor runtime
 # packs for: one per architecture the PPA builds (debian/control Architecture).
 PPA_SERIES_IMAGE="${PPA_SERIES_IMAGE:-ubuntu:24.04}"
-PPA_RIDS="${PPA_RIDS:-linux-x64}"
+PPA_RIDS="${PPA_RIDS:-linux-x64 linux-arm64}"
 echo -e "${BLUE}Vendoring NuGet packages with dotnet-sdk-10.0 from ${PPA_SERIES_IMAGE}...${NC}"
 if ! command -v docker &> /dev/null; then
     echo -e "${RED}✗ docker is required to vendor NuGet packages for the offline PPA build${NC}"

@@ -11,9 +11,9 @@ Vcs-Git: https://github.com/nickprotop/LocalizationManager.git
 Rules-Requires-Root: no
 
 Package: lrm-standalone
-# The PPA builds amd64 only. To add arm64, enable it on the PPA and add linux-arm64
-# to PPA_RIDS in build-source-package.sh (the arm64 runtime packs must be vendored).
-Architecture: amd64
+# Each architecture needs its runtime packs vendored: PPA_RIDS in build-source-package.sh.
+# arm64 also has to be enabled on the PPA (Launchpad: Change details -> Processors).
+Architecture: amd64 arm64
 Depends: ${shlibs:Depends},
          ${misc:Depends},
          libicu78 | libicu77 | libicu76 | libicu74 | libicu72 | libicu71 | libicu70 | libicu67 | libicu66,
