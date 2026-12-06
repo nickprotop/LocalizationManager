@@ -1,5 +1,5 @@
-lrm (0.7.20-1) noble; urgency=medium
+lrm (0.7.21-1) noble; urgency=medium
 
-  * Changed: ci(release): don't fail the changelog step when no commits remain after filtering\n
+  * Changed: ci(release): publish the VS Code extension with Marketplace trusted publishing\n
 
- -- Nikolaos Protopapas <nikolaos.protopapas@gmail.com>  Sat, 05 Dec 2026 20:11:53 +0200
+ -- Nikolaos Protopapas <nikolaos.protopapas@gmail.com>  Sun, 06 Dec 2026 22:17:37 +0200
