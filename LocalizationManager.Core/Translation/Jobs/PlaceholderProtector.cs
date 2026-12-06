@@ -56,23 +56,94 @@ public sealed class PlaceholderProtector
     }
 
     /// <summary>
+    /// A protected span: the token text, where it starts, and the placeholder it is built around
+    /// (equal to <see cref="Value"/> unless text is glued to the placeholder).
+    /// </summary>
+    private readonly record struct Span(int Start, string Value, string Core)
+    {
+        public int End => Start + Value.Length;
+    }
+
+    /// <summary>
+    /// Finds the protected spans. Text glued to a placeholder belongs to it: unit letters and a
+    /// percent sign after it ("%1$ds", "%1$dpx", "%1$d%", "%1$d%%") and a symbol before it
+    /// ("#%1$d", "#{0}", "$%1$s"), because translating or dropping them changes the meaning.
+    /// </summary>
+    private List<Span> FindSpans(string text)
+    {
+        var matches = _tokenRegex.Matches(text);
+        var spans = new List<Span>(matches.Count);
+        for (var i = 0; i < matches.Count; i++)
+        {
+            var match = matches[i];
+            if (!IsPlaceholder(match.Value))
+            {
+                spans.Add(new Span(match.Index, match.Value, match.Value));
+                continue;
+            }
+
+            var start = match.Index;
+            var previousEnd = spans.Count > 0 ? spans[^1].End : 0;
+            if (start - 1 >= previousEnd && IsGluedSymbolBefore(text[start - 1]))
+            {
+                start--;
+            }
+
+            var end = match.Index + match.Length;
+            var nextStart = i + 1 < matches.Count ? matches[i + 1].Index : text.Length;
+            if (i + 1 < matches.Count && nextStart == end && matches[i + 1].Value == "%%")
+            {
+                end += 2; // "%1$d%%": the literal percent belongs to the number
+                i++;
+            }
+            else if (end < nextStart && text[end] == '%')
+            {
+                end++;
+            }
+            else
+            {
+                while (end < nextStart && IsGluedLetter(text[end]))
+                {
+                    end++;
+                }
+            }
+
+            spans.Add(new Span(start, text[start..end], match.Value));
+        }
+        return spans;
+    }
+
+    /// <summary>Format specifiers and brace placeholders; not tags, escapes, entities or terms.</summary>
+    private static bool IsPlaceholder(string token)
+        => token.StartsWith('%') && token != "%%" || token.StartsWith('{') || token.StartsWith("${");
+
+    private static bool IsGluedSymbolBefore(char c)
+        => c is '#' or '№' or '+' || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.CurrencySymbol;
+
+    /// <summary>
+    /// Letters of scripts that separate words with spaces (Latin, Greek, Cyrillic, Armenian).
+    /// In Chinese, Japanese, Thai and similar scripts a letter right after a placeholder is normal.
+    /// </summary>
+    private static bool IsGluedLetter(char c) => c < '\u0590' && char.IsLetter(c) || c is '°' or '‰';
+
+    /// <summary>
     /// Returns every protected token in order of appearance.
     /// </summary>
     public IReadOnlyList<string> FindTokens(string? text)
         => string.IsNullOrEmpty(text)
             ? Array.Empty<string>()
-            : _tokenRegex.Matches(text).Select(m => m.Value).ToList();
+            : FindSpans(text).Select(s => s.Value).ToList();
 
     /// <summary>
     /// The text with all protected tokens replaced by a space.
     /// </summary>
-    public string StripTokens(string text) => _tokenRegex.Replace(text, " ");
+    public string StripTokens(string text) => Replace(text, _ => " ");
 
     /// <summary>
     /// True when the text has nothing to translate besides tokens, whitespace, digits and punctuation.
     /// </summary>
     public bool HasTranslatableContent(string text)
-        => _tokenRegex.Replace(text, "").Any(char.IsLetter);
+        => Replace(text, _ => "").Any(char.IsLetter);
 
     /// <summary>
     /// Converts text into the protected XML form.
@@ -81,13 +152,43 @@ public sealed class PlaceholderProtector
     {
         var sb = new StringBuilder();
         var last = 0;
-        foreach (Match match in _tokenRegex.Matches(text))
+        foreach (var span in FindSpans(text))
         {
-            sb.Append(EscapeXml(text[last..match.Index]));
-            sb.Append("<x>").Append(EscapeXml(match.Value)).Append("</x>");
-            last = match.Index + match.Length;
+            sb.Append(EscapeXml(text[last..span.Start]));
+            sb.Append("<x>").Append(EscapeXml(span.Value)).Append("</x>");
+            last = span.End;
         }
         sb.Append(EscapeXml(text[last..]));
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Applies <paramref name="transform"/> to the text between protected tokens and keeps the
+    /// tokens themselves unchanged.
+    /// </summary>
+    public string TransformText(string text, Func<string, string> transform)
+    {
+        var sb = new StringBuilder();
+        var last = 0;
+        foreach (var span in FindSpans(text))
+        {
+            sb.Append(transform(text[last..span.Start])).Append(span.Value);
+            last = span.End;
+        }
+        sb.Append(transform(text[last..]));
+        return sb.ToString();
+    }
+
+    private string Replace(string text, Func<string, string> replacement)
+    {
+        var sb = new StringBuilder();
+        var last = 0;
+        foreach (var span in FindSpans(text))
+        {
+            sb.Append(text, last, span.Start - last).Append(replacement(span.Value));
+            last = span.End;
+        }
+        sb.Append(text, last, text.Length - last);
         return sb.ToString();
     }
 
@@ -127,10 +228,32 @@ public sealed class PlaceholderProtector
     /// <returns>Null when they match, otherwise a human-readable reason.</returns>
     public string? Verify(string source, string translation)
     {
-        var expected = Count(FindTokens(source));
-        var actual = Count(FindTokens(translation));
+        var sourceSpans = FindSpans(source);
+        var translationSpans = FindSpans(translation);
+        var expected = Count(sourceSpans.Select(s => s.Value));
+        var actual = Count(translationSpans.Select(s => s.Value));
 
         var problems = new List<string>();
+
+        // A placeholder that gained or lost glued text ("%1$d" → "%1$de", "#{0}" → "{0}")
+        var cores = sourceSpans.Concat(translationSpans).GroupBy(s => s.Value).ToDictionary(g => g.Key, g => g.First().Core);
+        foreach (var token in expected.Keys.ToList())
+        {
+            while (expected[token] > actual.GetValueOrDefault(token))
+            {
+                var changed = actual.Keys.FirstOrDefault(t =>
+                    actual[t] > expected.GetValueOrDefault(t) && cores[t] == cores[token]);
+                if (changed == null)
+                {
+                    break;
+                }
+
+                problems.Add($"'{token}' became '{changed}'");
+                expected[token]--;
+                actual[changed]--;
+            }
+        }
+
         foreach (var (token, count) in expected)
         {
             var got = actual.GetValueOrDefault(token);
@@ -141,7 +264,7 @@ public sealed class PlaceholderProtector
         }
         foreach (var (token, count) in actual)
         {
-            if (!expected.ContainsKey(token))
+            if (count > 0 && !expected.ContainsKey(token))
             {
                 problems.Add($"unexpected {Describe(token)} ({count}×)");
             }

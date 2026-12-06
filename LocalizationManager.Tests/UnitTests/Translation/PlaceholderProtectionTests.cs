@@ -16,7 +16,8 @@ public class PlaceholderProtectorTests
 
     [Theory]
     [InlineData("Hello %1$s, you have %2$d tasks", new[] { "%1$s", "%2$d" })]
-    [InlineData("Progress: %d%%", new[] { "%d", "%%" })]
+    [InlineData("Progress: %d%%", new[] { "%d%%" })]         // the literal percent is glued to the number
+    [InlineData("Progress: %d %%", new[] { "%d", "%%" })]
     [InlineData("%.1f km", new[] { "%.1f" })]
     [InlineData("Hi %@", new[] { "%@" })]
     [InlineData("Line one\nLine two", new[] { "\n" })]
@@ -30,6 +31,50 @@ public class PlaceholderProtectorTests
     public void FindTokens_DetectsPlaceholders(string text, string[] expected)
     {
         Assert.Equal(expected, _p.FindTokens(text).ToArray());
+    }
+
+    [Theory]
+    [InlineData("Snooze (%1$ds)", new[] { "%1$ds" })]          // unit letter glued: seconds
+    [InlineData("Size %1$dpx", new[] { "%1$dpx" })]
+    [InlineData("%1$d%% done", new[] { "%1$d%%" })]            // glued percent
+    [InlineData("Battery %1$d%", new[] { "%1$d%" })]
+    [InlineData("Order #%1$d", new[] { "#%1$d" })]             // glued symbol before
+    [InlineData("Ticket #{0} closed", new[] { "#{0}" })]
+    [InlineData("%1$d%2$s", new[] { "%1$d", "%2$s" })]          // two placeholders stay two
+    [InlineData("%1$d days left", new[] { "%1$d" })]            // a space separates
+    [InlineData("%1$s's list", new[] { "%1$s" })]
+    public void FindTokens_TextGluedToAPlaceholder_IsPartOfTheProtectedSpan(string text, string[] expected)
+    {
+        Assert.Equal(expected, _p.FindTokens(text).ToArray());
+    }
+
+    [Theory]
+    [InlineData("%1$d days", "%1$de giorni", "'%1$d' became '%1$de'")]
+    [InlineData("%1$d days", "%1$da giorni", "'%1$d' became '%1$da'")]
+    [InlineData("Snooze (%1$ds)", "Posticipa (%1$d giorni)", "'%1$ds' became '%1$d'")]
+    [InlineData("Ticket #{0} closed", "Ticket {0} chiuso", "'#{0}' became '{0}'")]
+    public void Verify_GluedTextChanged_IsReported(string source, string translation, string reason)
+    {
+        var problem = _p.Verify(source, translation);
+
+        Assert.NotNull(problem);
+        Assert.Contains(reason, problem);
+    }
+
+    [Theory]
+    [InlineData("Snooze (%1$ds)", "Posticipa (%1$ds)")]
+    [InlineData("Ticket #{0} closed", "Ticket #{0} chiuso")]
+    [InlineData("%1$dx faster", "%1$dx più veloce")]
+    public void Verify_GluedTextKept_Passes(string source, string translation)
+    {
+        Assert.Null(_p.Verify(source, translation));
+    }
+
+    [Fact]
+    public void Protect_GluedSpan_IsSentAsOneIgnoredTag()
+    {
+        Assert.Equal("Snooze (<x>%1$ds</x>)", _p.Protect("Snooze (%1$ds)"));
+        Assert.Equal("Ticket <x>#{0}</x> closed", _p.Protect("Ticket #{0} closed"));
     }
 
     [Fact]
