@@ -325,8 +325,16 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
             AnsiConsole.MarkupLine($"[red]{result.Failures.Count} text(s) were not written:[/]");
             foreach (var f in result.Failures)
             {
-                var key = f.PluralCategory != null ? $"{f.Key} [[{f.PluralCategory}]]" : Markup.Escape(f.Key);
-                AnsiConsole.MarkupLine($"  [cyan]{Markup.Escape(f.Language)}[/] {Markup.Escape(f.File)} {key}: {Markup.Escape(f.Reason)}");
+                AnsiConsole.MarkupLine($"  [cyan]{Markup.Escape(f.Language)}[/] {Markup.Escape(f.File)} {FormatKey(f.Key, f.PluralCategory)}: {Markup.Escape(f.Reason)}");
+            }
+        }
+
+        if (result.PossiblyUntranslated.Count > 0)
+        {
+            AnsiConsole.MarkupLine($"[yellow]{result.PossiblyUntranslated.Count} text(s) possibly untranslated[/] (same as the source; written, check them):");
+            foreach (var p in result.PossiblyUntranslated)
+            {
+                AnsiConsole.MarkupLine($"  [cyan]{Markup.Escape(p.Language)}[/] {Markup.Escape(p.File)} {FormatKey(p.Key, p.PluralCategory)}: \"{Markup.Escape(p.Text)}\"");
             }
         }
 
@@ -339,6 +347,9 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
             AnsiConsole.MarkupLine("[green]✓ Translation completed successfully.[/]");
         }
     }
+
+    private static string FormatKey(string key, string? pluralCategory)
+        => Markup.Escape(pluralCategory != null ? $"{key} [{pluralCategory}]" : key);
 
     private static void PrintJson(TranslationJobResult result, bool dryRun)
     {
@@ -365,6 +376,14 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
                 source = f.SourceText,
                 translation = f.TranslatedText,
                 reason = f.Reason
+            }),
+            possiblyUntranslated = result.PossiblyUntranslated.Select(p => new
+            {
+                language = p.Language,
+                file = p.File,
+                key = p.Key,
+                pluralCategory = p.PluralCategory,
+                text = p.Text
             }),
             warnings = result.Warnings,
             writtenFiles = result.WrittenFiles

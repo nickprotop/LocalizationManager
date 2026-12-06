@@ -135,6 +135,7 @@ public sealed class TranslationJobRunner
             if (!options.DryRun)
             {
                 await TranslateBatchAsync(batch, summary, cancellationToken);
+                await RetryFailedAloneAsync(batch, summary, cancellationToken);
                 foreach (var unit in batch)
                 {
                     ApplyUnit(unit, summary, result);
@@ -202,7 +203,12 @@ public sealed class TranslationJobRunner
 
         // Writers that support it (.resx) copy the source file's layout into new or empty targets
         file.LayoutTemplatePath ??= sourceFile.Language.FilePath;
-        return new TargetState(set, sourceFile, file);
+        return new TargetState(set, sourceFile, file)
+        {
+            Quotes = set.Backend.Name.Equals("android", StringComparison.OrdinalIgnoreCase)
+                ? TypographicQuotes.Detect(file.Entries.Select(e => e.Value))
+                : null
+        };
     }
 
     private IEnumerable<TranslationUnit> BuildUnits(TargetState target, TranslationJobOptions options, LanguageSummary summary)
@@ -478,33 +484,55 @@ public sealed class TranslationJobRunner
         for (var i = 0; i < misses.Count; i++)
         {
             misses[i].RawResult = responses[i].TranslatedText;
-            if (_cache != null)
-            {
-                lock (_cacheLock) { _cache.Store(misses[i].Request, responses[i]); }
-            }
+            misses[i].Response = responses[i];
         }
+    }
+
+    /// <summary>
+    /// Texts whose translation lost or changed a placeholder or protected term are sent once more,
+    /// each in a request of its own (DeepL drops ignored tags more often in larger batches).
+    /// </summary>
+    private async Task RetryFailedAloneAsync(List<TranslationUnit> batch, LanguageSummary summary, CancellationToken cancellationToken)
+    {
+        foreach (var unit in batch.Where(u => u.NeedsApi && u.RawResult != null))
+        {
+            if (Evaluate(unit).Problem == null)
+            {
+                continue;
+            }
+
+            var response = (await _provider.TranslateBatchAsync(new[] { unit.Request }, cancellationToken))[0];
+            summary.Requests++;
+            summary.Characters += unit.Request.SourceText.Length;
+            unit.RawResult = response.TranslatedText;
+            unit.Response = response;
+        }
+    }
+
+    /// <summary>The restored translation of a unit and, if it cannot be written, why.</summary>
+    private (string? Text, string? Problem) Evaluate(TranslationUnit unit)
+    {
+        if (!unit.NeedsApi)
+        {
+            // Only placeholders / numbers / punctuation: keep the source as is
+            return (unit.SourceText, null);
+        }
+
+        var text = unit.Request.ProtectedXml ? _protector.Restore(unit.RawResult!) : unit.RawResult;
+        var problem = text == null
+            ? "markup around protected placeholders was changed by the provider"
+            : _protector.Verify(unit.SourceText, text);
+        return (text, problem);
     }
 
     private void ApplyUnit(TranslationUnit unit, LanguageSummary summary, TranslationJobResult result)
     {
-        string? text;
-        if (!unit.NeedsApi)
-        {
-            // Only placeholders / numbers / punctuation: keep the source as is
-            text = unit.SourceText;
-        }
-        else if (unit.RawResult == null)
+        if (unit.NeedsApi && unit.RawResult == null)
         {
             return;
         }
-        else
-        {
-            text = unit.Request.ProtectedXml ? _protector.Restore(unit.RawResult) : unit.RawResult;
-        }
 
-        var problem = text == null
-            ? "markup around protected placeholders was changed by the provider"
-            : _protector.Verify(unit.SourceText, text);
+        var (text, problem) = Evaluate(unit);
         if (problem != null)
         {
             summary.Failed++;
@@ -522,7 +550,27 @@ public sealed class TranslationJobRunner
             return;
         }
 
+        // Only verified translations are cached, so a rerun does not reuse a broken one
+        if (unit.Response != null && _cache != null)
+        {
+            lock (_cacheLock) { _cache.Store(unit.Request, unit.Response); }
+        }
+
         var target = unit.Target;
+        if (target.Quotes != null)
+        {
+            text = _protector.TransformText(text!, target.Quotes.Begin().Convert);
+        }
+
+        if (unit.NeedsApi && LooksUntranslated(unit, text!))
+        {
+            lock (_resultLock)
+            {
+                result.PossiblyUntranslated.Add(new PossiblyUntranslatedText(
+                    target.File.Language.Code, target.Set.Name, unit.Source.Key, unit.PluralCategory, text!));
+            }
+        }
+
         var entry = GetOrCreateTargetEntry(target, unit.Source);
 
         if (unit.PluralCategory != null)
@@ -579,6 +627,26 @@ public sealed class TranslationJobRunner
         return entry;
     }
 
+    /// <summary>
+    /// True when the translation equals the source apart from placeholders, protected terms, case
+    /// and spacing, and the source has more than one character of text.
+    /// </summary>
+    private bool LooksUntranslated(TranslationUnit unit, string translation)
+    {
+        var source = Normalize(unit.SourceText);
+        if (source.Length <= 1 || SameBaseLanguage(unit.Request.SourceLanguage, unit.Request.TargetLanguage))
+        {
+            return false;
+        }
+        return source.Equals(Normalize(translation), StringComparison.OrdinalIgnoreCase);
+
+        string Normalize(string text) => string.Join(' ',
+            _protector.StripTokens(text).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    private static bool SameBaseLanguage(string? a, string b)
+        => a != null && a.Split('-', '_')[0].Equals(b.Split('-', '_')[0], StringComparison.OrdinalIgnoreCase);
+
     private static string? NullIfEmpty(string value) => value.Length == 0 ? null : value;
 
     private async Task SaveAsync(TargetState target, TranslationJobOptions options, TranslationJobResult result)
@@ -631,6 +699,9 @@ public sealed class TranslationJobRunner
         public Dictionary<string, ResourceEntry> ByKey { get; }
         public bool Dirty { get; set; }
         public bool BackedUp { get; set; }
+
+        /// <summary>Typographic quotes used in the target file (Android), or null.</summary>
+        public TypographicQuotes? Quotes { get; init; }
     }
 
     internal sealed class TranslationUnit
@@ -642,5 +713,8 @@ public sealed class TranslationJobRunner
         public required TranslationRequest Request { get; init; }
         public bool NeedsApi { get; init; } = true;
         public string? RawResult { get; set; }
+
+        /// <summary>The provider response (not from the cache), stored once verified.</summary>
+        public TranslationResponse? Response { get; set; }
     }
 }

@@ -164,6 +164,17 @@ public sealed record TranslationFailure(
     string Reason);
 
 /// <summary>
+/// A text that was written but came back the same as the source (ignoring placeholders and
+/// doNotTranslate terms), so it may not have been translated.
+/// </summary>
+public sealed record PossiblyUntranslatedText(
+    string Language,
+    string File,
+    string Key,
+    string? PluralCategory,
+    string Text);
+
+/// <summary>
 /// Per-language totals of a run.
 /// </summary>
 public sealed class LanguageSummary
@@ -191,6 +202,9 @@ public sealed class TranslationJobResult
 {
     public List<LanguageSummary> Languages { get; } = new();
     public List<TranslationFailure> Failures { get; } = new();
+
+    /// <summary>Written texts that equal the source; worth a look by a translator.</summary>
+    public List<PossiblyUntranslatedText> PossiblyUntranslated { get; } = new();
     public List<string> Warnings { get; } = new();
     public List<string> WrittenFiles { get; } = new();
 }

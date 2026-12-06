@@ -1077,17 +1077,48 @@ Placeholders are protected and verified:
 - whole `<xliff:g>…</xliff:g>` elements
 - `doNotTranslate` glossary terms
 
+Text glued to a format specifier or brace placeholder belongs to it, because translating or
+dropping it changes the meaning: unit letters and a percent sign after it (`%1$ds` for seconds,
+`%1$dpx`, `%1$d%`, `%1$d%%`) and a symbol before it (`#%1$d`, `#{0}`, `$%1$s`). `%1$d days`
+keeps only `%1$d`, since the space separates it.
+
 With DeepL each of them is sent wrapped in `<x>…</x>` with `tag_handling=xml` and
 `ignore_tags=x`. After translation every placeholder of the source must appear in the result
-exactly as often. Texts that fail are **not written**: they are listed at the end (and under
-`failures` with `--format json`), and the command exits with 1. Texts that consist only of
-placeholders (`%1$d / %2$d`) are copied without an API call.
+exactly as often, with the same glued text. That catches, for example:
+
+| Source | Translation | Reported |
+|--------|-------------|----------|
+| `%1$d days` | `%1$de giorni` | `'%1$d' became '%1$de'` (a letter glued on) |
+| `(%1$ds)` | `(%1$d giorni)` | `'%1$ds' became '%1$d'` (the unit changed) |
+| `#{0}` | `{0}` | `'#{0}' became '{0}'` |
+
+Letters count as glued only in scripts that separate words with spaces (Latin, Greek, Cyrillic);
+in Chinese or Japanese a character right after a number is normal.
+
+A text that fails the check is sent once more **on its own** (DeepL loses ignored tags more often
+in large batches). If it still fails, it is **not written**: it is listed by key at the end
+(and under `failures` with `--format json`), and the command exits with 1; rerun to try it
+again. Failed translations are not cached. Texts that consist only of placeholders
+(`%1$d / %2$d`) are copied without an API call.
+
+### Possibly untranslated texts
+
+After the run, texts whose translation equals the source (ignoring placeholders, `doNotTranslate`
+terms, case and spacing) are listed by key as **possibly untranslated**, for example `paused`,
+`late` or `invited · expires %1$s` coming back in English. They are written (a brand name or
+"OK" can be right as is), but worth a look; with `--format json` they are under
+`possiblyUntranslated`. Texts of a single character and same-language targets (`en` → `en-GB`)
+are not reported.
 
 ### Android escaping
 
 Written files are valid for aapt2:
 
-- `'` → `\'`, `"` → `\"`, `\` → `\\`, line break → `\n`, tab → `\t`
+- `'` → `\'`, `"` → `\"`, `\` → `\\`, line break → `\n`, tab → `\t`: an unescaped `'` or `"`
+  is never written, inside inline markup either
+- when the translation file already uses typographic quotes (`’`, `“ ”`, `« »` or `„ “`),
+  straight quotes in new translations are converted to that style instead
+  (`L'app è "pronta"` → `L’app è “pronta”`); placeholders and tag attributes are not touched
 - a leading `@` or `?` is escaped (`\@`, `\?`), elsewhere they are left alone
 - leading, trailing and repeated spaces are written as ` `
 - inline markup (`<b>`, `<xliff:g>`) stays markup; `xmlns:xliff` / `xmlns:tools` are declared
@@ -1136,7 +1167,10 @@ instead of failing the request.
 `lrm-glossary.json` (or `Translation.GlossaryFile` / `--glossary-file`):
 
 - `doNotTranslate`: product and feature names kept verbatim in every language. They are
-  protected like placeholders, so this works with every provider.
+  protected like placeholders (wrapped in the ignored `<x>` tag for DeepL, restored after), so
+  this works with every provider. A text in which DeepL still drops or duplicates a term ("Pro
+  is needed to …") is retried on its own and, if that fails too, reported by key and not
+  written.
 - `terms`: per target language, source term → target term. With DeepL, a glossary is created for
   each language pair and used for the run. The glossary name contains a hash of the terms, so an
   unchanged glossary is reused and an edited one creates a new one. Glossaries need a source

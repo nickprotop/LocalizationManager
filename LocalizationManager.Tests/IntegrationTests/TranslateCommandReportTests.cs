@@ -1,0 +1,99 @@
+// Copyright (c) 2025 Nikolaos Protopapas
+// Licensed under the MIT License. See LICENSE file in the project root for full license information.
+
+using System;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using LocalizationManager.Commands;
+using LocalizationManager.Tests.UnitTests.Translation;
+using Spectre.Console;
+using Spectre.Console.Cli;
+using Xunit;
+
+namespace LocalizationManager.Tests.IntegrationTests;
+
+/// <summary>
+/// What `lrm translate` reports at the end: texts left untranslated (failures) and texts that
+/// came back the same as the source, both by key.
+/// </summary>
+[Collection("TranslateCommand")]
+public class TranslateCommandReportTests : IDisposable
+{
+    private readonly AndroidResFixture _res = new();
+    private readonly FakeDeepLHandler _deepl = new()
+    {
+        Translate = (text, target, _) => text == "paused" ? "paused" : $"[{target}]{text}"
+    };
+
+    public TranslateCommandReportTests()
+    {
+        TranslateCommand.ProviderFactoryOverride = (_, _) => FakeDeepLHandler.CreateProvider(_deepl);
+        _res.Write("values", "strings.xml", """
+            <resources>
+                <string name="paused">paused</string>
+                <string name="hello">Hello</string>
+            </resources>
+            """);
+    }
+
+    public void Dispose()
+    {
+        TranslateCommand.ProviderFactoryOverride = null;
+        _res.Dispose();
+    }
+
+    private string[] Args(params string[] extra) => new[]
+    {
+        "--path", _res.ResPath, "--provider", "deepl", "--target-languages", "it", "--source-language", "en",
+        "--no-backup", "--no-cache"
+    }.Concat(extra).ToArray();
+
+    [Fact]
+    public void Json_ListsPossiblyUntranslatedTextsByKey()
+    {
+        var output = new StringWriter();
+        var original = Console.Out;
+        Console.SetOut(output);
+        try
+        {
+            Assert.Equal(0, new CommandApp<TranslateCommand>().Run(Args("--format", "json")));
+        }
+        finally
+        {
+            Console.SetOut(original);
+        }
+
+        using var json = JsonDocument.Parse(output.ToString());
+        var item = Assert.Single(json.RootElement.GetProperty("possiblyUntranslated").EnumerateArray());
+        Assert.Equal("paused", item.GetProperty("key").GetString());
+        Assert.Equal("it", item.GetProperty("language").GetString());
+        Assert.Equal("strings.xml", item.GetProperty("file").GetString());
+        Assert.Equal("paused", item.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void Table_ListsPossiblyUntranslatedTextsByKey()
+    {
+        var output = new StringWriter();
+        var original = AnsiConsole.Console;
+        AnsiConsole.Console = AnsiConsole.Create(new AnsiConsoleSettings
+        {
+            Out = new AnsiConsoleOutput(output),
+            Ansi = AnsiSupport.No,
+            Interactive = InteractionSupport.No
+        });
+        try
+        {
+            Assert.Equal(0, new CommandApp<TranslateCommand>().Run(Args()));
+        }
+        finally
+        {
+            AnsiConsole.Console = original;
+        }
+
+        var text = output.ToString();
+        Assert.Contains("1 text(s) possibly untranslated", text);
+        Assert.Contains("it strings.xml paused: \"paused\"", text);
+    }
+}
