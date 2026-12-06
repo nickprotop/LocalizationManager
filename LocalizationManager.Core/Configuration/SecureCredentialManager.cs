@@ -228,13 +228,14 @@ public static class SecureCredentialManager
         // This makes the encrypted file machine-specific (can't be copied to another machine)
         var machineEntropy = GetMachineEntropy();
 
-        using var pbkdf2 = new Rfc2898DeriveBytes(
+        // Same derivation as the former Rfc2898DeriveBytes instance + GetBytes, so existing
+        // credential files keep decrypting.
+        return Rfc2898DeriveBytes.Pbkdf2(
             machineEntropy,
             salt,
             Iterations,
-            HashAlgorithmName.SHA256);
-
-        return pbkdf2.GetBytes(KeySize / 8);
+            HashAlgorithmName.SHA256,
+            KeySize / 8);
     }
 
     private static string GetMachineEntropy()

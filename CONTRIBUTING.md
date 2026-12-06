@@ -34,7 +34,7 @@ By participating in this project, you agree to maintain a respectful and inclusi
 
 ### Prerequisites
 
-- **.NET 9.0 SDK** or later ([Download](https://dotnet.microsoft.com/download/dotnet/9.0))
+- **.NET 10.0 SDK** or later ([Download](https://dotnet.microsoft.com/download/dotnet/10.0))
 - **Git** for version control
 - **Text Editor/IDE** (recommended: VS Code, Visual Studio, or Rider)
 - **Linux or Windows** operating system

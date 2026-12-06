@@ -80,7 +80,7 @@ The `deploy.sh` script handles building and deploying.
 | Service | Purpose |
 |---------|---------|
 | nginx | Reverse proxy, SSL termination |
-| api | REST API server (.NET 9) |
+| api | REST API server (.NET 10) |
 | web | Blazor WASM frontend |
 | postgres | PostgreSQL 16 database |
 | redis | Session cache |

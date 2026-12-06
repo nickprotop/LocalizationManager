@@ -3,7 +3,7 @@ Section: utils
 Priority: optional
 Maintainer: Nikolaos Protopapas <nikolaos.protopapas@gmail.com>
 Build-Depends: debhelper-compat (= 13),
-               dotnet-sdk-9.0
+               dotnet-sdk-10.0
 Standards-Version: 4.6.2
 Homepage: https://github.com/nickprotop/LocalizationManager
 Vcs-Browser: https://github.com/nickprotop/LocalizationManager

@@ -56,7 +56,7 @@ public sealed class FakeDeepLHandler : HttpMessageHandler
     public static DeepLProvider CreateProvider(FakeDeepLHandler handler, int maxTextsPerRequest = 50, int rateLimit = 6000)
         => new(ApiKey, rateLimit, maxTextsPerRequest, CreateOptions(handler));
 
-    public static TranslatorOptions CreateOptions(FakeDeepLHandler handler) => new()
+    public static DeepLClientOptions CreateOptions(FakeDeepLHandler handler) => new()
     {
         ServerUrl = "http://fake-deepl.local",
         MaximumNetworkRetries = 0,

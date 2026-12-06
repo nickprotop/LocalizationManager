@@ -1,7 +1,7 @@
 # Localization Resource Manager (LRM)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![.NET Version](https://img.shields.io/badge/.NET-9.0-512BD4)](https://dotnet.microsoft.com/)
+[![.NET Version](https://img.shields.io/badge/.NET-10.0-512BD4)](https://dotnet.microsoft.com/)
 [![Build Status](https://img.shields.io/github/actions/workflow/status/nickprotop/LocalizationManager/ci.yml?branch=main)](https://github.com/nickprotop/LocalizationManager/actions)
 [![GitHub Release](https://img.shields.io/github/v/release/nickprotop/LocalizationManager)](https://github.com/nickprotop/LocalizationManager/releases)
 [![GitHub Issues](https://img.shields.io/github/issues/nickprotop/LocalizationManager)](https://github.com/nickprotop/LocalizationManager/issues)
@@ -722,7 +722,7 @@ If you find this project useful, consider supporting its development:
 ## Acknowledgments
 
 Built with:
-- [.NET 9](https://dotnet.microsoft.com/) - Cross-platform runtime
+- [.NET 10](https://dotnet.microsoft.com/) - Cross-platform runtime
 - [Spectre.Console](https://spectreconsole.net/) - Terminal UI framework
 - [CommandLineParser](https://github.com/commandlineparser/commandline) - CLI argument parsing
 - [Terminal.Gui](https://github.com/migueldeicaza/gui.cs) - Interactive TUI components

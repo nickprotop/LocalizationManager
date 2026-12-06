@@ -93,12 +93,12 @@ public class ApiKeyEncryptionService : IApiKeyEncryptionService
         // In production, consider using a per-user salt stored separately
         var salt = Encoding.UTF8.GetBytes("LrmCloud.ApiKeyEncryption.v1");
 
-        using var pbkdf2 = new Rfc2898DeriveBytes(
+        // Same derivation as the former Rfc2898DeriveBytes instance + GetBytes, so stored keys keep decrypting.
+        return Rfc2898DeriveBytes.Pbkdf2(
             masterSecret,
             salt,
             iterations: 100_000,
-            HashAlgorithmName.SHA256);
-
-        return pbkdf2.GetBytes(32); // 256 bits
+            HashAlgorithmName.SHA256,
+            outputLength: 32); // 256 bits
     }
 }

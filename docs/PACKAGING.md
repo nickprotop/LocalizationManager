@@ -46,7 +46,7 @@ sudo apt-get install \
     debhelper \
     devscripts \
     dput-ng \
-    dotnet-sdk-9.0 \
+    dotnet-sdk-10.0 \
     zip
 ```
 
@@ -354,9 +354,9 @@ sudo apt-get install devscripts
 
 **Error: "dotnet: command not found"**
 ```bash
-# Install .NET SDK 9.0
+# Install .NET SDK 10.0
 wget https://dot.net/v1/dotnet-install.sh
-bash dotnet-install.sh --channel 9.0
+bash dotnet-install.sh --channel 10.0
 ```
 
 ### Signing Errors

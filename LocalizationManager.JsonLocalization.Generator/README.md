@@ -218,7 +218,7 @@ Keys with `zero`, `one`, `two`, `few`, `many`, or `other` children are detected 
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
   </PropertyGroup>
 

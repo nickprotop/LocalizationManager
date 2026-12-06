@@ -119,12 +119,12 @@ check_prerequisites() {
 
     # .NET SDK
     if ! command -v dotnet &>/dev/null; then
-        missing+=("dotnet-sdk-9.0")
+        missing+=("dotnet-sdk-10.0")
     else
         local dotnet_version
         dotnet_version=$(dotnet --version | cut -d. -f1)
-        if [[ "$dotnet_version" -lt 9 ]]; then
-            log ERROR ".NET 9 SDK required, found version $(dotnet --version)"
+        if [[ "$dotnet_version" -lt 10 ]]; then
+            log ERROR ".NET 10 SDK required, found version $(dotnet --version)"
             exit 1
         fi
     fi

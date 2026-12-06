@@ -146,7 +146,7 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md) for detailed release process documenta
 
 ## Build Requirements
 
-- .NET 9 SDK
+- .NET 10 SDK
 - `zip` command (for Windows archive creation on Linux)
 - `tar` command (standard on Linux/macOS)
 - Bash shell

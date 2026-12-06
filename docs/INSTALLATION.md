@@ -40,7 +40,7 @@ This script will:
 - [macOS (Apple Silicon)](#macos-apple-silicon) - M1/M2/M3/M4 Macs
 - [Windows (x64)](#windows-x64) - Intel/AMD processors
 - [Windows (ARM64)](#windows-arm64) - ARM-based Windows devices
-- [Build from Source](#building-from-source) - Any platform with .NET 9 SDK
+- [Build from Source](#building-from-source) - Any platform with .NET 10 SDK
 
 ---
 
@@ -310,7 +310,7 @@ lrm --version
 
 ### Prerequisites
 
-- **.NET 9 SDK** - Download from: https://dotnet.microsoft.com/download/dotnet/9.0
+- **.NET 10 SDK** - Download from: https://dotnet.microsoft.com/download/dotnet/10.0
 - **Git** (optional) - For cloning the repository
 - **zip** command (Linux only, for creating Windows archives)
 

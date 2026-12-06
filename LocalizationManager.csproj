@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>lrm</AssemblyName>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -29,13 +29,13 @@
 
   <ItemGroup>
     <!-- CLI/TUI specific packages -->
-    <PackageReference Include="Spectre.Console" Version="0.53.0" />
-    <PackageReference Include="Spectre.Console.Cli" Version="0.53.0" />
+    <PackageReference Include="Spectre.Console" Version="0.57.2" />
+    <PackageReference Include="Spectre.Console.Cli" Version="0.57.2" />
     <PackageReference Include="Terminal.Gui" Version="1.19.0" />
-    <PackageReference Include="Swashbuckle.AspNetCore" Version="7.2.0" />
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="11.0.1" />
 
     <!-- Web GUI components -->
-    <PackageReference Include="Radzen.Blazor" Version="6.0.0" />
+    <PackageReference Include="Radzen.Blazor" Version="13.4.2" />
   </ItemGroup>
 
   <ItemGroup>

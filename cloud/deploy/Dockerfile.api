@@ -7,7 +7,7 @@
 # ============================================
 # Stage 1: Build
 # ============================================
-FROM mcr.microsoft.com/dotnet/sdk:9.0-alpine AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0-alpine AS build
 
 WORKDIR /src
 
@@ -37,7 +37,7 @@ RUN dotnet publish \
 # ============================================
 # Stage 2: Runtime
 # ============================================
-FROM mcr.microsoft.com/dotnet/aspnet:9.0-alpine AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-alpine AS runtime
 
 # Install ICU for globalization support, curl for health checks, su-exec for dropping privileges,
 # and ca-certificates for HTTPS/TLS (email, external APIs)

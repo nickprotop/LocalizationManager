@@ -29,7 +29,7 @@ A modern JSON-based localization library for .NET applications. Part of the [LRM
 dotnet add package LocalizationManager.JsonLocalization
 ```
 
-**Supported frameworks:** .NET 7.0, .NET 8.0, .NET 9.0
+**Supported frameworks:** .NET 8.0 and later (packages built for .NET 8.0 and .NET 10.0)
 
 ## Quick Start
 

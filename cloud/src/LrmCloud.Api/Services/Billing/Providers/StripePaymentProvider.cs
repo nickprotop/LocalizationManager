@@ -327,7 +327,7 @@ public class StripePaymentProvider : IPaymentProvider
             SubscriptionId = subscription.Id,
             Plan = plan,
             NewStatus = MapStripeStatus(subscription.Status),
-            CurrentPeriodEnd = subscription.CurrentPeriodEnd,
+            CurrentPeriodEnd = subscription.Items?.Data?.FirstOrDefault()?.CurrentPeriodEnd, // per item since Stripe API 2025-03-31
             CancelAtPeriodEnd = subscription.CancelAtPeriodEnd,
             ProviderEventId = stripeEvent.Id
         };
@@ -367,7 +367,7 @@ public class StripePaymentProvider : IPaymentProvider
             ProviderName = ProviderName,
             EventType = WebhookEventType.PaymentFailed,
             CustomerId = invoice.CustomerId,
-            SubscriptionId = invoice.SubscriptionId,
+            SubscriptionId = invoice.Parent?.SubscriptionDetails?.SubscriptionId, // moved under Parent since Stripe API 2025-03-31
             NewStatus = SubscriptionStatus.PastDue,
             ProviderEventId = stripeEvent.Id
         };
@@ -387,7 +387,7 @@ public class StripePaymentProvider : IPaymentProvider
             ProviderName = ProviderName,
             EventType = WebhookEventType.PaymentSucceeded,
             CustomerId = invoice.CustomerId,
-            SubscriptionId = invoice.SubscriptionId,
+            SubscriptionId = invoice.Parent?.SubscriptionDetails?.SubscriptionId, // moved under Parent since Stripe API 2025-03-31
             ProviderEventId = stripeEvent.Id
         };
     }
@@ -406,7 +406,7 @@ public class StripePaymentProvider : IPaymentProvider
             CustomerId = subscription.CustomerId,
             Plan = plan,
             Status = MapStripeStatus(subscription.Status),
-            CurrentPeriodEnd = subscription.CurrentPeriodEnd,
+            CurrentPeriodEnd = subscription.Items?.Data?.FirstOrDefault()?.CurrentPeriodEnd, // per item since Stripe API 2025-03-31
             CancelAtPeriodEnd = subscription.CancelAtPeriodEnd,
             CreatedAt = subscription.Created,
             UpdatedAt = null // Stripe doesn't expose this directly

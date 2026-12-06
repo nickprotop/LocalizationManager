@@ -33,7 +33,7 @@ public class DeepLProvider : ITranslationProvider, ITranslationProviderFeatures
     public const string ProtectedTagName = "x";
 
     private readonly string? _apiKey;
-    private readonly Translator? _translator;
+    private readonly DeepLClient? _translator;
     private readonly RateLimiter? _rateLimiter;
 
     /// <summary>
@@ -42,21 +42,21 @@ public class DeepLProvider : ITranslationProvider, ITranslationProviderFeatures
     /// <param name="apiKey">The DeepL API key.</param>
     /// <param name="rateLimitRequestsPerMinute">Maximum HTTP requests per minute.</param>
     /// <param name="maxTextsPerRequest">Texts per request (1–50, default 50).</param>
-    /// <param name="translatorOptions">SDK options (server URL / HTTP client), mainly for tests.</param>
+    /// <param name="clientOptions">SDK options (server URL / HTTP client), mainly for tests.</param>
     public DeepLProvider(
         string? apiKey,
         int rateLimitRequestsPerMinute = DefaultRateLimitPerMinute,
         int maxTextsPerRequest = ApiMaxTextsPerRequest,
-        TranslatorOptions? translatorOptions = null)
+        DeepLClientOptions? clientOptions = null)
     {
         _apiKey = apiKey;
         MaxTextsPerRequest = Math.Clamp(maxTextsPerRequest, 1, ApiMaxTextsPerRequest);
 
         if (!string.IsNullOrWhiteSpace(apiKey))
         {
-            _translator = translatorOptions != null
-                ? new Translator(apiKey, translatorOptions)
-                : new Translator(apiKey);
+            _translator = clientOptions != null
+                ? new DeepLClient(apiKey, clientOptions)
+                : new DeepLClient(apiKey);
             _rateLimiter = new RateLimiter(rateLimitRequestsPerMinute > 0 ? rateLimitRequestsPerMinute : DefaultRateLimitPerMinute);
         }
     }
@@ -135,7 +135,7 @@ public class DeepLProvider : ITranslationProvider, ITranslationProviderFeatures
             return new DeepLUsage(
                 usage.Character?.Count,
                 usage.Character?.Limit,
-                usage.AnyLimitReached);
+                usage.AnyCharacterLimitReached);
         }
         catch (Exception ex) when (ex is not TranslationException)
         {
@@ -237,7 +237,7 @@ public class DeepLProvider : ITranslationProvider, ITranslationProviderFeatures
 
         if (!string.IsNullOrWhiteSpace(request.GlossaryId))
         {
-            options.GlossaryId = request.GlossaryId;
+            options.Glossary = request.GlossaryId;
         }
 
         if (request.ProtectedXml)
