@@ -41,11 +41,10 @@
                 </Helper>
             </RadzenFormField>
 
-            <RadzenSwitch @bind-Value="_model.IsPlural" Disabled="@_isSubmitting">
-                <Template>
-                    <RadzenText>Plural key</RadzenText>
-                </Template>
-            </RadzenSwitch>
+            <RadzenStack Orientation="Radzen.Orientation.Horizontal" AlignItems="Radzen.AlignItems.Center" Gap="0.5rem">
+                <RadzenSwitch @bind-Value="_model.IsPlural" Disabled="@_isSubmitting" />
+                <RadzenText>Plural key</RadzenText>
+            </RadzenStack>
 
             @if (_model.IsPlural)
             {

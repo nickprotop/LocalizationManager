@@ -317,9 +317,10 @@ else
                     This will replace your current project state with the snapshot from <strong>@_restoreSnapshot?.CreatedAt.ToLocalTime().ToString("g")</strong>.
                 </RadzenAlert>
 
-                <RadzenCheckBox @bind-Value="_restoreCreateBackup" TValue="bool">
-                    <Template>Create backup of current state before restoring</Template>
-                </RadzenCheckBox>
+                <RadzenStack Orientation="Radzen.Orientation.Horizontal" AlignItems="Radzen.AlignItems.Center" Gap="0.5rem">
+                    <RadzenCheckBox @bind-Value="_restoreCreateBackup" TValue="bool" />
+                    <RadzenText>Create backup of current state before restoring</RadzenText>
+                </RadzenStack>
 
                 <RadzenFormField Text="Restore message (optional)" Variant="Radzen.Variant.Outlined" Style="width: 100%;">
                     <RadzenTextBox @bind-Value="_restoreMessage" Placeholder="e.g., Rolling back breaking changes" Style="width: 100%;" />
