@@ -101,10 +101,11 @@ public class TranslationConfiguration
     public TranslationApiKeys? ApiKeys { get; set; }
 
     /// <summary>
-    /// Maximum number of retry attempts for failed translation requests.
-    /// Default: 3
+    /// How often a request is retried after a rate limit (HTTP 429) or overload (503, 529) before
+    /// the run stops: Retry-After when sent, otherwise exponential backoff with jitter (DeepL).
+    /// Default: 5
     /// </summary>
-    public int MaxRetries { get; set; } = 3;
+    public int MaxRetries { get; set; } = 5;
 
     /// <summary>
     /// Timeout in seconds for translation requests.

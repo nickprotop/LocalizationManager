@@ -35,6 +35,7 @@ public class DeepLProvider : ITranslationProvider, ITranslationProviderFeatures
     private readonly string? _apiKey;
     private readonly DeepLClient? _translator;
     private readonly RateLimiter? _rateLimiter;
+    private readonly DeepLRetryPolicy _retryPolicy;
 
     /// <summary>
     /// Creates a new DeepL provider.
@@ -43,23 +44,50 @@ public class DeepLProvider : ITranslationProvider, ITranslationProviderFeatures
     /// <param name="rateLimitRequestsPerMinute">Maximum HTTP requests per minute.</param>
     /// <param name="maxTextsPerRequest">Texts per request (1–50, default 50).</param>
     /// <param name="clientOptions">SDK options (server URL / HTTP client), mainly for tests.</param>
+    /// <param name="retryPolicy">Retries after HTTP 429/503/529 (default: 5 retries with backoff).</param>
     public DeepLProvider(
         string? apiKey,
         int rateLimitRequestsPerMinute = DefaultRateLimitPerMinute,
         int maxTextsPerRequest = ApiMaxTextsPerRequest,
-        DeepLClientOptions? clientOptions = null)
+        DeepLClientOptions? clientOptions = null,
+        DeepLRetryPolicy? retryPolicy = null)
     {
         _apiKey = apiKey;
+        _retryPolicy = retryPolicy ?? new DeepLRetryPolicy();
         MaxTextsPerRequest = Math.Clamp(maxTextsPerRequest, 1, ApiMaxTextsPerRequest);
 
         if (!string.IsNullOrWhiteSpace(apiKey))
         {
-            _translator = clientOptions != null
-                ? new DeepLClient(apiKey, clientOptions)
-                : new DeepLClient(apiKey);
+            // Retries are done here (RetryAfterRecorder + DeepLRetryPolicy) rather than by the SDK,
+            // so Retry-After is honoured and the number of retries is configurable.
+            _translator = new DeepLClient(apiKey, clientOptions ?? CreateClientOptions(new SocketsHttpHandler()));
             _rateLimiter = new RateLimiter(rateLimitRequestsPerMinute > 0 ? rateLimitRequestsPerMinute : DefaultRateLimitPerMinute);
         }
     }
+
+    /// <summary>
+    /// SDK options that send requests through <paramref name="transport"/>.
+    /// </summary>
+    public static DeepLClientOptions CreateClientOptions(HttpMessageHandler transport, string? serverUrl = null)
+    {
+        var options = new DeepLClientOptions
+        {
+            MaximumNetworkRetries = 0,
+            ClientFactory = () => new HttpClientAndDisposeFlag
+            {
+                HttpClient = new HttpClient(new RetryAfterRecorder(transport), disposeHandler: false),
+                DisposeClient = true
+            }
+        };
+        if (serverUrl != null)
+        {
+            options.ServerUrl = serverUrl;
+        }
+        return options;
+    }
+
+    /// <summary>Retries after HTTP 429/503/529 before a request fails.</summary>
+    public int MaxRetries => _retryPolicy.MaxRetries;
 
     /// <inheritdoc />
     public string Name => "deepl";
@@ -192,19 +220,16 @@ public class DeepLProvider : ITranslationProvider, ITranslationProviderFeatures
 
         try
         {
-            // One rate-limiter slot per HTTP request
-            await _rateLimiter!.WaitAsync(cancellationToken);
-
             var options = BuildOptions(first);
             var sourceLanguage = NormalizeSourceLanguageCode(first.SourceLanguage);
             var targetLanguage = NormalizeLanguageCode(first.TargetLanguage)!;
 
-            var results = await _translator!.TranslateTextAsync(
+            var results = await WithRetriesAsync(() => _translator!.TranslateTextAsync(
                 chunk.Select(r => r.SourceText),
                 sourceLanguage,
                 targetLanguage,
                 options,
-                cancellationToken);
+                cancellationToken), cancellationToken);
 
             return results.Select(r => new TranslationResponse
             {
@@ -218,6 +243,45 @@ public class DeepLProvider : ITranslationProvider, ITranslationProviderFeatures
         {
             throw MapException(ex);
         }
+    }
+
+    /// <summary>
+    /// Runs one request (one rate-limiter slot per attempt). Rate limits (429) and overload (503,
+    /// 529 and other retryable server errors) are retried up to <see cref="DeepLRetryPolicy.MaxRetries"/>
+    /// times: Retry-After when DeepL sends it, otherwise exponential backoff with jitter.
+    /// </summary>
+    private async Task<T> WithRetriesAsync<T>(Func<Task<T>> send, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            await _rateLimiter!.WaitAsync(cancellationToken);
+            var retryAfter = RetryAfterRecorder.Begin();
+            try
+            {
+                return await send();
+            }
+            catch (DeepLException ex) when (IsTransient(ex) && attempt < _retryPolicy.MaxRetries)
+            {
+                await _retryPolicy.Delay(GetRetryDelay(attempt, retryAfter.Value), cancellationToken);
+            }
+        }
+    }
+
+    private static bool IsTransient(DeepLException ex)
+        => ex is TooManyRequestsException || ex.HttpStatusCode is 429 or 503 or 529 || ex.ShouldRetry == true;
+
+    private TimeSpan GetRetryDelay(int attempt, TimeSpan? retryAfter)
+    {
+        var max = _retryPolicy.MaxDelay;
+        if (retryAfter is { } wait)
+        {
+            return wait < max ? wait : max;
+        }
+
+        var exponential = TimeSpan.FromTicks(_retryPolicy.BaseDelay.Ticks << Math.Min(attempt, 20));
+        var jitter = TimeSpan.FromTicks((long)(Random.Shared.NextDouble() * _retryPolicy.BaseDelay.Ticks));
+        var delay = exponential + jitter;
+        return delay < max ? delay : max;
     }
 
     private static TextTranslateOptions BuildOptions(TranslationRequest request)
@@ -298,7 +362,12 @@ public class DeepLProvider : ITranslationProvider, ITranslationProviderFeatures
             "DeepL quota exceeded. Consider upgrading your plan.", Name, isRetryable: false, ex),
         TooManyRequestsException => new TranslationException(
             TranslationErrorCode.RateLimitExceeded,
-            "DeepL rate limit exceeded. Please try again later.", Name, isRetryable: true, ex),
+            $"DeepL rate limit exceeded (HTTP 429), still failing after {_retryPolicy.MaxRetries} retries. " +
+            "Rerun the same command later to continue.", Name, isRetryable: true, ex),
+        DeepLException { HttpStatusCode: 503 or 529 } deepL => new TranslationException(
+            TranslationErrorCode.RateLimitExceeded,
+            $"DeepL is overloaded (HTTP {deepL.HttpStatusCode}), still failing after {_retryPolicy.MaxRetries} retries. " +
+            "Rerun the same command later to continue.", Name, isRetryable: true, ex),
         HttpRequestException => new TranslationException(
             TranslationErrorCode.NetworkError,
             "Network error occurred while contacting DeepL API.", Name, isRetryable: true, ex),

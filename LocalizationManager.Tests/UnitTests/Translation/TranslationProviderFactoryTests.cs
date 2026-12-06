@@ -24,6 +24,24 @@ public class TranslationProviderFactoryTests
     }
 
     [Fact]
+    public void Create_DeepLProvider_UsesTranslationMaxRetries()
+    {
+        var config = new ConfigurationModel { Translation = new TranslationConfiguration { MaxRetries = 9 } };
+
+        var provider = (DeepLProvider)TranslationProviderFactory.Create("deepl", config);
+
+        Assert.Equal(9, provider.MaxRetries);
+    }
+
+    [Fact]
+    public void Create_DeepLProvider_DefaultsToFiveRetries()
+    {
+        var provider = (DeepLProvider)TranslationProviderFactory.Create("deepl", null);
+
+        Assert.Equal(5, provider.MaxRetries);
+    }
+
+    [Fact]
     public void Create_DeepLProvider_ReturnsDeepLProvider()
     {
         // Arrange & Act

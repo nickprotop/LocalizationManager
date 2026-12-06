@@ -66,7 +66,11 @@ public static class TranslationProviderFactory
             "deepl" => new DeepLProvider(
                 apiKey,
                 aiConfig?.DeepL?.RateLimitPerMinute ?? DeepLProvider.DefaultRateLimitPerMinute,
-                config?.Translation?.BatchSize ?? DeepLProvider.ApiMaxTextsPerRequest),
+                config?.Translation?.BatchSize ?? DeepLProvider.ApiMaxTextsPerRequest,
+                retryPolicy: new DeepLRetryPolicy
+                {
+                    MaxRetries = Math.Max(0, config?.Translation?.MaxRetries ?? DeepLRetryPolicy.DefaultMaxRetries)
+                }),
             "libretranslate" => new LibreTranslateProvider(apiKey),
             "ollama" => CreateOllamaProvider(apiKey, aiConfig?.Ollama),
             "openai" => CreateOpenAIProvider(apiKey, aiConfig?.OpenAI),

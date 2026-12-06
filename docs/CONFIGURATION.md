@@ -469,7 +469,7 @@ translations/
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `DefaultProvider` | string | `"google"` | Default translation provider: `google`, `deepl`, `libretranslate`, `ollama`, `openai`, `claude`, or `azureopenai` |
-| `MaxRetries` | int | `3` | Maximum retry attempts for failed translation requests |
+| `MaxRetries` | int | `5` | Retries after a rate limit (HTTP 429) or overload (503, 529) before the run stops (DeepL: Retry-After, else exponential backoff with jitter) |
 | `TimeoutSeconds` | int | `30` | Timeout in seconds for translation API requests |
 | `BatchSize` | int | `50` | Texts per request (DeepL maximum: 50). Target files are saved after every batch |
 | `MaxParallelLanguages` | int | `4` | Target languages translated at the same time |

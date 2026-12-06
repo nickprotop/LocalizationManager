@@ -46,6 +46,15 @@ public sealed class FakeDeepLHandler : HttpMessageHandler
     /// <summary>Fail the Nth translate call (1-based) with a 456 quota error; 0 = never.</summary>
     public int FailOnCall { get; set; }
 
+    /// <summary>
+    /// Transient errors returned, in order, by the next translate calls before they succeed:
+    /// HTTP status and optional Retry-After header value.
+    /// </summary>
+    public ConcurrentQueue<(int Status, string? RetryAfter)> TransientErrors { get; } = new();
+
+    /// <summary>Delays requested by the provider's retry policy (recorded instead of waited).</summary>
+    public ConcurrentQueue<TimeSpan> RetryDelays { get; } = new();
+
     public long CharacterCount { get; set; } = 12345;
     public long CharacterLimit { get; set; } = 500000;
 
@@ -53,17 +62,21 @@ public sealed class FakeDeepLHandler : HttpMessageHandler
     public int MaxConcurrent { get; private set; }
     private int _callNumber;
 
-    public static DeepLProvider CreateProvider(FakeDeepLHandler handler, int maxTextsPerRequest = 50, int rateLimit = 6000)
-        => new(ApiKey, rateLimit, maxTextsPerRequest, CreateOptions(handler));
+    public static DeepLProvider CreateProvider(FakeDeepLHandler handler, int maxTextsPerRequest = 50, int rateLimit = 6000, int maxRetries = 5)
+        => new(ApiKey, rateLimit, maxTextsPerRequest, CreateOptions(handler), CreateRetryPolicy(handler, maxRetries));
 
-    public static DeepLClientOptions CreateOptions(FakeDeepLHandler handler) => new()
+    /// <summary>The production client options, with this fake as the HTTP transport.</summary>
+    public static DeepLClientOptions CreateOptions(FakeDeepLHandler handler)
+        => DeepLProvider.CreateClientOptions(handler, "http://fake-deepl.local");
+
+    /// <summary>The production retry policy, recording its delays instead of waiting.</summary>
+    public static DeepLRetryPolicy CreateRetryPolicy(FakeDeepLHandler handler, int maxRetries = 5) => new()
     {
-        ServerUrl = "http://fake-deepl.local",
-        MaximumNetworkRetries = 0,
-        ClientFactory = () => new HttpClientAndDisposeFlag
+        MaxRetries = maxRetries,
+        Delay = (delay, _) =>
         {
-            HttpClient = new HttpClient(handler, disposeHandler: false),
-            DisposeClient = true
+            handler.RetryDelays.Enqueue(delay);
+            return Task.CompletedTask;
         }
     };
 
@@ -114,6 +127,19 @@ public sealed class FakeDeepLHandler : HttpMessageHandler
             if (Delay > TimeSpan.Zero)
             {
                 await Task.Delay(Delay, cancellationToken);
+            }
+
+            if (TransientErrors.TryDequeue(out var transient))
+            {
+                var response = new HttpResponseMessage((HttpStatusCode)transient.Status)
+                {
+                    Content = new StringContent("{\"message\":\"Too many requests\"}", Encoding.UTF8, "application/json")
+                };
+                if (transient.RetryAfter != null)
+                {
+                    response.Headers.TryAddWithoutValidation("Retry-After", transient.RetryAfter);
+                }
+                return response;
             }
 
             if (FailOnCall > 0 && number == FailOnCall)
