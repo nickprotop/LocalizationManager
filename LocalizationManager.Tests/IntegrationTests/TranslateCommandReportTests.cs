@@ -90,6 +90,7 @@ public class TranslateCommandReportTests : IDisposable
             Ansi = AnsiSupport.No,
             Interactive = InteractionSupport.No
         });
+        AnsiConsole.Console.Profile.Width = 200; // no wrapping: the result must not depend on the terminal width
         try
         {
             Assert.Equal(0, new CommandApp<TranslateCommand>().Run(Args()));
