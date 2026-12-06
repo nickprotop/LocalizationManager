@@ -100,7 +100,8 @@ public class TranslateCommandReportTests : IDisposable
             AnsiConsole.Console = original;
         }
 
-        var text = output.ToString();
+        // On GitHub Actions Spectre emits colour codes even with Ansi = No: compare the plain text
+        var text = System.Text.RegularExpressions.Regex.Replace(output.ToString(), @"\x1b\[[0-9;]*m", "");
         Assert.Contains("1 text(s) possibly untranslated", text);
         Assert.Contains("it strings.xml paused: \"paused\"", text);
     }
