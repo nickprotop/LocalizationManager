@@ -297,7 +297,7 @@
     "watch": "tsc -watch -p ./",
     "pretest": "npm run compile && npm run lint",
     "lint": "eslint src",
-    "test": "node ./out/test/runTest.js",
+    "test": "npm run test:unit",
     "test:unit": "mocha --require src/test/setup.js --require ts-node/register 'src/test/unit/**/*.test.ts'",
     "package": "vsce package",
     "bundle-binaries": "bash ./scripts/bundle-binaries.sh",
