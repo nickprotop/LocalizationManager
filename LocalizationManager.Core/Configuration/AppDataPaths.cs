@@ -15,6 +15,12 @@ public static class AppDataPaths
     private const string CredentialsFileName = "credentials.json";
 
     /// <summary>
+    /// Test hook: when set, used instead of the per-user application data directory, so tests
+    /// never read or write the real credential store or translation cache.
+    /// </summary>
+    internal static string? OverrideDirectory { get; set; }
+
+    /// <summary>
     /// Gets the application data directory for storing user-specific data.
     /// Creates the directory if it doesn't exist.
     /// </summary>
@@ -25,11 +31,7 @@ public static class AppDataPaths
     /// </returns>
     public static string GetCredentialsDirectory()
     {
-        var appData = Environment.GetFolderPath(
-            Environment.SpecialFolder.LocalApplicationData,
-            Environment.SpecialFolderOption.Create);
-
-        var appDir = Path.Combine(appData, ApplicationName);
+        var appDir = OverrideDirectory ?? GetDefaultDirectory();
 
         // Create directory if it doesn't exist
         if (!Directory.Exists(appDir))
@@ -39,6 +41,14 @@ public static class AppDataPaths
 
         return appDir;
     }
+
+    /// <summary>
+    /// The per-user application data directory (LocalApplicationData/LocalizationManager),
+    /// ignoring <see cref="OverrideDirectory"/>. Does not create it.
+    /// </summary>
+    internal static string GetDefaultDirectory() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        ApplicationName);
 
     /// <summary>
     /// Gets the full path to the credentials file where encrypted API keys are stored.

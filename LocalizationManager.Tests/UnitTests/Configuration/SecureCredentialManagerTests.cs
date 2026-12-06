@@ -14,7 +14,8 @@ public class SecureCredentialManagerTests : IDisposable
 
     public SecureCredentialManagerTests()
     {
-        // Backup existing credentials file if it exists
+        // The test assembly points AppDataPaths at a temporary directory (TestAppDataIsolation),
+        // so this never touches the real credential store.
         _testCredentialsPath = AppDataPaths.GetCredentialsFilePath();
         if (File.Exists(_testCredentialsPath))
         {

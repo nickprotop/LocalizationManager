@@ -42,7 +42,7 @@ public class AppDataPathsTests
         }
 
         // Act
-        var directory = AppDataPaths.GetCredentialsDirectory();
+        var directory = AppDataPaths.GetDefaultDirectory();
 
         // Assert
         Assert.Contains("AppData", directory);
@@ -59,7 +59,7 @@ public class AppDataPathsTests
         }
 
         // Act
-        var directory = AppDataPaths.GetCredentialsDirectory();
+        var directory = AppDataPaths.GetDefaultDirectory();
 
         // Assert
         Assert.Contains(".local/share", directory);
@@ -76,6 +76,14 @@ public class AppDataPathsTests
         Assert.NotEmpty(filePath);
         Assert.EndsWith("credentials.json", filePath);
         Assert.Contains("LocalizationManager", filePath);
+    }
+
+    [Fact]
+    public void TestRun_UsesIsolatedDirectory_NotTheRealUserStore()
+    {
+        // The test assembly redirects app data (credentials, translation cache) to a temp folder.
+        Assert.NotEqual(AppDataPaths.GetDefaultDirectory(), AppDataPaths.GetCredentialsDirectory());
+        Assert.StartsWith(Path.GetTempPath(), AppDataPaths.GetCredentialsDirectory());
     }
 
     [Fact]

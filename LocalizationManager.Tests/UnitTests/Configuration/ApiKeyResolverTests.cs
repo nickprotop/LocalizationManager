@@ -55,7 +55,7 @@ public class ApiKeyResolverTests
         };
 
         // Act
-        var apiKey = ApiKeyResolver.GetApiKey("deepl", config);
+        var apiKey = ApiKeyResolver.GetApiKey("deepl", config, useLocalCredentialStore: false);
 
         // Assert
         Assert.Equal("test-deepl-key", apiKey);
@@ -84,7 +84,7 @@ public class ApiKeyResolverTests
             };
 
             // Act
-            var apiKey = ApiKeyResolver.GetApiKey("deepl", config);
+            var apiKey = ApiKeyResolver.GetApiKey("deepl", config, useLocalCredentialStore: false);
 
             // Assert
             Assert.Equal("env-deepl-key", apiKey);
@@ -111,9 +111,9 @@ public class ApiKeyResolverTests
         };
 
         // Act
-        var apiKey1 = ApiKeyResolver.GetApiKey("google", config);
-        var apiKey2 = ApiKeyResolver.GetApiKey("GOOGLE", config);
-        var apiKey3 = ApiKeyResolver.GetApiKey("Google", config);
+        var apiKey1 = ApiKeyResolver.GetApiKey("google", config, useLocalCredentialStore: false);
+        var apiKey2 = ApiKeyResolver.GetApiKey("GOOGLE", config, useLocalCredentialStore: false);
+        var apiKey3 = ApiKeyResolver.GetApiKey("Google", config, useLocalCredentialStore: false);
 
         // Assert
         Assert.Equal("google-key", apiKey1);
@@ -137,7 +137,7 @@ public class ApiKeyResolverTests
         };
 
         // Act
-        var hasKey = ApiKeyResolver.HasApiKey("deepl", config);
+        var hasKey = ApiKeyResolver.HasApiKey("deepl", config, useLocalCredentialStore: false);
 
         // Assert
         Assert.True(hasKey);
@@ -172,7 +172,7 @@ public class ApiKeyResolverTests
         try
         {
             // Act
-            var source = ApiKeyResolver.GetApiKeySource("google", null);
+            var source = ApiKeyResolver.GetApiKeySource("google", null, useLocalCredentialStore: false);
 
             // Assert
             Assert.NotNull(source);
