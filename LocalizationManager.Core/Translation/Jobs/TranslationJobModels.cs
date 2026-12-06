@@ -174,11 +174,11 @@ public sealed class LanguageSummary
     public long Characters { get; set; }
     public int FromCache { get; set; }
 
-    /// <summary>Source texts skipped because they are marked non-translatable.</summary>
+    /// <summary>
+    /// Source texts skipped because they are marked non-translatable. Target entries for them
+    /// (deliberate per-language overrides) are never created, changed or removed.
+    /// </summary>
     public int NonTranslatable { get; set; }
-
-    /// <summary>Non-translatable entries removed from the target file.</summary>
-    public int RemovedNonTranslatable { get; set; }
 }
 
 /// <summary>

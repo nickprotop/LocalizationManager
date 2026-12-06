@@ -371,7 +371,7 @@ Create or update `lrm.json` in your resource directory:
 {
   "Translation": {
     "DefaultProvider": "google",
-    "MaxRetries": 3,
+    "MaxRetries": 5,
     "TimeoutSeconds": 30,
     "BatchSize": 50,
     "MaxParallelLanguages": 4,
@@ -768,11 +768,18 @@ Remove-Item "$env:LOCALAPPDATA\LocalizationManager\translation_cache.db"
 
 **Problem**: Too many requests to the translation API.
 
+With DeepL, rate limits (HTTP 429) and overload (HTTP 503, 529) are retried automatically:
+the same batch is sent again after the `Retry-After` time DeepL asks for, or else after an
+exponential backoff with jitter (about 2 s, 4 s, 8 s, … plus up to 2 s, at most 2 minutes per
+wait). The error appears only when a batch still fails after `Translation.MaxRetries` retries
+(default 5). Everything translated until then is saved; rerun the same command to continue.
+
 **Solution**:
-1. Wait for the rate limit window to reset
-2. Reduce batch size: `--batch-size 5`
-3. Use caching (enabled by default)
-4. Upgrade your API plan for higher limits
+1. Wait a few minutes and rerun the same command (it resumes with the missing texts)
+2. Allow more retries: `"Translation": { "MaxRetries": 10 }`
+3. Translate fewer languages at once: `--parallel 1`
+4. Use caching (enabled by default)
+5. Upgrade your API plan for higher limits
 
 ### "Authentication failed" Error
 
@@ -1019,6 +1026,10 @@ What happens:
 - **Saving as it goes**: every target file is written after each batch (temporary file + rename).
   Stop it, lose the network, or run out of quota: rerun the same command and it continues with
   the texts that are still missing (`--overwrite` re-translates everything).
+- **Rate limits**: a batch rejected with HTTP 429, 503 or 529 is retried, honouring `Retry-After`
+  when DeepL sends it and otherwise with exponential backoff plus jitter, up to
+  `Translation.MaxRetries` times (default 5). Only then does the run stop, with everything done so
+  far saved.
 - **Progress**: one line per language with texts done/total, characters sent, requests and ETA.
   When output is redirected, plain progress lines go to stderr.
 - **Several files**: `--files` takes names or globs (`strings.xml,plurals.xml`, `*.xml`, `all`).
@@ -1026,12 +1037,24 @@ What happens:
 
 ### Non-translatable texts
 
-Skipped, and removed from target files if an earlier run put them there (Android lint reports
-them as errors):
+Never sent for translation, and never created in a target file:
 
 - `translatable="false"` on `<string>`, `<plurals>` or `<string-array>`
 - `tools:ignore="MissingTranslation"`
 - every string in `donottranslate.xml`
+
+An entry a translation already has for one of them is a deliberate per-language override and is
+left exactly as it is, for example a date pattern with a different word order:
+
+```xml
+<!-- values/strings_date_patterns.xml -->
+<string name="card_due_date_pattern" translatable="false">MMM d</string>
+
+<!-- values-it/strings_date_patterns.xml: kept as is -->
+<string name="card_due_date_pattern" tools:ignore="Untranslatable">d MMM</string>
+```
+
+A target file that holds only such overrides is not rewritten at all.
 
 ### Placeholders
 
@@ -1058,7 +1081,10 @@ Written files are valid for aapt2:
 - `'` → `\'`, `"` → `\"`, `\` → `\\`, line break → `\n`, tab → `\t`
 - a leading `@` or `?` is escaped (`\@`, `\?`), elsewhere they are left alone
 - leading, trailing and repeated spaces are written as ` `
-- inline markup (`<b>`, `<xliff:g>`) stays markup; `xmlns:xliff` / `xmlns:tools` are declared when needed
+- inline markup (`<b>`, `<xliff:g>`) stays markup; `xmlns:xliff` / `xmlns:tools` are declared
+  only when an entry in that file uses them
+- `tools:ignore` of a source string is a lint setting for the source file and is not copied into
+  translations (`tools:ignore` already in a translation is kept)
 
 ### Context
 

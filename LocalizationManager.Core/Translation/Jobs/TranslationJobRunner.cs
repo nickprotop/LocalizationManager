@@ -120,7 +120,6 @@ public sealed class TranslationJobRunner
             }
 
             targets.Add(target);
-            RemoveNonTranslatableCopies(target, summary, result);
             units.AddRange(BuildUnits(target, options, summary));
         }
 
@@ -158,7 +157,7 @@ public sealed class TranslationJobRunner
             Report();
         }
 
-        // Targets changed without any translation (e.g. non-translatable copies removed)
+        // Targets changed without any translation (e.g. unused plural quantities dropped)
         if (!options.DryRun)
         {
             foreach (var target in targets.Where(t => t.Dirty))
@@ -308,42 +307,6 @@ public sealed class TranslationJobRunner
 
     private static bool IsNonTranslatable(TargetState target, ResourceEntry entry)
         => AndroidMarkers.IsNonTranslatable(entry, target.Source.Language.FilePath);
-
-    /// <summary>
-    /// Removes entries from the target that are marked non-translatable in the source
-    /// (Android lint reports them as errors in translated folders).
-    /// </summary>
-    private void RemoveNonTranslatableCopies(TargetState target, LanguageSummary summary, TranslationJobResult result)
-    {
-        var keys = target.Source.Entries
-            .Where(e => AndroidMarkers.IsNonTranslatable(e))
-            .Select(e => e.Key)
-            .ToHashSet();
-        if (keys.Count == 0)
-        {
-            return;
-        }
-
-        var removed = target.File.Entries.RemoveAll(e => keys.Contains(e.Key));
-        if (removed == 0)
-        {
-            return;
-        }
-
-        foreach (var key in keys)
-        {
-            target.ByKey.Remove(key);
-        }
-
-        target.Dirty = true;
-        target.File.IsModified = true;
-        summary.RemovedNonTranslatable += removed;
-        lock (_resultLock)
-        {
-            result.Warnings.Add(
-                $"{target.Set.Name} [{target.File.Language.Code}]: removed {removed} non-translatable entr{(removed == 1 ? "y" : "ies")} from the translation.");
-        }
-    }
 
     /// <summary>
     /// Source plural forms. For PO, msgid is the singular ("one") and msgid_plural the "other" form.
@@ -591,7 +554,8 @@ public sealed class TranslationJobRunner
         var entry = new ResourceEntry
         {
             Key = source.Key,
-            Comment = source.Comment,
+            // Lint suppressions (tools:ignore) apply to the source file, not to translations
+            Comment = source.Comment == null ? null : NullIfEmpty(AndroidMarkers.RemoveToolsIgnore(source.Comment).Trim().TrimEnd('|').Trim()),
             IsPlural = source.IsPlural,
             SourcePluralText = source.SourcePluralText
         };
@@ -612,6 +576,8 @@ public sealed class TranslationJobRunner
         target.ByKey[entry.Key] = entry;
         return entry;
     }
+
+    private static string? NullIfEmpty(string value) => value.Length == 0 ? null : value;
 
     private async Task SaveAsync(TargetState target, TranslationJobOptions options, TranslationJobResult result)
     {

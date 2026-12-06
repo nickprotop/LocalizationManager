@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See LICENSE file in the project root for full license information.
 
 using System;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using LocalizationManager.Core.Backends.Android;
@@ -34,10 +35,10 @@ public class NonTranslatableTests : IDisposable
         </resources>
         """;
 
-    private static TranslationJobOptions Options() => new()
+    private static TranslationJobOptions Options(string language = "de") => new()
     {
         SourceLanguage = "en",
-        TargetLanguages = new[] { "de" },
+        TargetLanguages = new[] { language },
         CreateBackups = false
     };
 
@@ -62,27 +63,122 @@ public class NonTranslatableTests : IDisposable
         Assert.Contains("[DE]Hello", de);
     }
 
+    private const string DatePatterns = """
+        <resources>
+            <string name="card_due_date_pattern" translatable="false">MMM d</string>
+            <string name="card_due_time_pattern" translatable="false">h:mm a</string>
+            <string name="header_date_pattern" translatable="false">EEEE, MMMM d</string>
+        </resources>
+        """;
+
+    private const string ItalianDatePatterns = """
+        <resources xmlns:tools="http://schemas.android.com/tools">
+            <!-- Italian order: day first -->
+            <string name="card_due_date_pattern" tools:ignore="Untranslatable">d MMM</string>
+            <string name="header_date_pattern" tools:ignore="Untranslatable">EEEE d MMMM</string>
+        </resources>
+        """;
+
     [Fact]
-    public async Task RunAsync_RemovesNonTranslatableCopiesFromEarlierRuns()
+    public async Task RunAsync_LeavesPerLanguageOverridesOfNonTranslatableStringsUntouched()
     {
-        _res.Write("values", "strings.xml", Source);
-        _res.Write("values-de", "strings.xml", """
-            <resources>
-                <string name="app_name">TaskRhythm</string>
-                <string name="hello">Hallo</string>
-                <string name="lint_only">Übersetz mich</string>
-            </resources>
-            """);
+        _res.Write("values", "strings_date_patterns.xml", DatePatterns);
+        var itPath = _res.Write("values-it", "strings_date_patterns.xml", ItalianDatePatterns);
+        var before = File.ReadAllText(itPath);
         var handler = new FakeDeepLHandler();
 
         var result = await new TranslationJobRunner(FakeDeepLHandler.CreateProvider(handler))
-            .RunAsync(new[] { _res.Set() }, Options());
+            .RunAsync(new[] { _res.Set("strings_date_patterns.xml") }, Options("it"));
 
         Assert.Empty(handler.Calls);
-        Assert.Equal(1, result.Languages[0].RemovedNonTranslatable);
-        var de = _res.Read("values-de", "strings.xml");
-        Assert.DoesNotContain("app_name", de);
-        Assert.Contains("Hallo", de);
+        Assert.Equal(before, File.ReadAllText(itPath));
+        Assert.Empty(result.WrittenFiles);
+        Assert.DoesNotContain(result.Warnings, w => w.Contains("removed"));
+    }
+
+    [Fact]
+    public async Task RunAsync_KeepsOverridesWhenTranslatingOtherStringsOfTheSameFile()
+    {
+        _res.Write("values", "strings.xml", """
+            <resources>
+                <string name="date_pattern" translatable="false">MMM d</string>
+                <string name="hello">Hello</string>
+                <string name="time_pattern" translatable="false">h:mm a</string>
+            </resources>
+            """);
+        _res.Write("values-it", "strings.xml", """
+            <resources xmlns:tools="http://schemas.android.com/tools">
+                <string name="date_pattern" tools:ignore="Untranslatable">d MMM</string>
+            </resources>
+            """);
+
+        await new TranslationJobRunner(FakeDeepLHandler.CreateProvider(new FakeDeepLHandler()))
+            .RunAsync(new[] { _res.Set() }, Options("it"));
+
+        var it = _res.Read("values-it", "strings.xml");
+        Assert.Contains("<string name=\"date_pattern\" tools:ignore=\"Untranslatable\">d MMM</string>", it);
+        Assert.Contains("[IT]Hello", it);
+        Assert.DoesNotContain("time_pattern", it); // not created either
+    }
+
+    [Fact]
+    public async Task RunAsync_OnlyNonTranslatableSource_DoesNotCreateTargetFile()
+    {
+        _res.Write("values", "strings_date_patterns.xml", DatePatterns);
+
+        var result = await new TranslationJobRunner(FakeDeepLHandler.CreateProvider(new FakeDeepLHandler()))
+            .RunAsync(new[] { _res.Set("strings_date_patterns.xml") }, Options("it"));
+
+        Assert.False(_res.Exists("values-it", "strings_date_patterns.xml"));
+        Assert.Equal(3, result.Languages[0].NonTranslatable);
+    }
+
+    [Fact]
+    public async Task RunAsync_TargetWithoutToolsAttributes_DoesNotDeclareToolsNamespace()
+    {
+        _res.Write("values", "strings.xml", Source);
+
+        await new TranslationJobRunner(FakeDeepLHandler.CreateProvider(new FakeDeepLHandler()))
+            .RunAsync(new[] { _res.Set() }, Options("it"));
+
+        var it = _res.Read("values-it", "strings.xml");
+        Assert.Contains("[IT]Hello", it);
+        Assert.Contains("[IT]Translate me", it);
+        Assert.DoesNotContain("tools:", it);
+        Assert.DoesNotContain("xmlns:tools", it);
+    }
+
+    [Fact]
+    public async Task RunAsync_ExistingTargetUsingTools_KeepsToolsNamespace()
+    {
+        _res.Write("values", "strings.xml", Source);
+        _res.Write("values-it", "strings.xml", """
+            <resources xmlns:tools="http://schemas.android.com/tools">
+                <string name="hello" tools:ignore="Typos">Ciao</string>
+            </resources>
+            """);
+
+        await new TranslationJobRunner(FakeDeepLHandler.CreateProvider(new FakeDeepLHandler()))
+            .RunAsync(new[] { _res.Set() }, Options("it"));
+
+        var it = _res.Read("values-it", "strings.xml");
+        Assert.Contains("xmlns:tools=\"http://schemas.android.com/tools\"", it);
+        Assert.Contains("<string name=\"hello\" tools:ignore=\"Typos\">Ciao</string>", it);
+    }
+
+    [Fact]
+    public void Writer_FileWithoutToolsAttributes_DoesNotDeclareToolsNamespace()
+    {
+        var path = _res.Write("values-it", "strings.xml", """
+            <resources xmlns:tools="http://schemas.android.com/tools">
+                <string name="hello">Ciao</string>
+            </resources>
+            """);
+        var language = new LanguageInfo { BaseName = "strings", Code = "it", Name = "Italian", IsDefault = false, FilePath = path };
+
+        new AndroidResourceWriter().Write(new AndroidResourceReader().Read(language));
+
+        Assert.DoesNotContain("xmlns:tools", _res.Read("values-it", "strings.xml"));
     }
 
     [Fact]
