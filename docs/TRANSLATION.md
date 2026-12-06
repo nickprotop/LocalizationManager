@@ -1036,7 +1036,8 @@ What happens:
   Files without strings (colors.xml, dimens.xml) are ignored; missing target files are created.
 - **New languages**: a requested language without a file yet is created next to the source:
   `values-it/strings.xml` (Android), `it.lproj/Localizable.strings` (iOS),
-  `WebStrings.it.resx` (resx).
+  `WebStrings.it.resx` (resx), `strings.it.json` (JSON) or `it.json` (i18next, when the source
+  file is named after its language, e.g. `en.json`).
 - **resx layout**: written `.resx` files keep their layout, so a translation run only adds
   lines to the diff. Unchanged entries stay byte for byte (line endings and byte-order mark
   too), and new `<data>` entries follow the file's style: one line

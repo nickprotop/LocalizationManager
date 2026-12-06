@@ -30,7 +30,8 @@ public sealed class TranslationResourceSet
 
     /// <summary>
     /// Creates a set for a backend. Files for languages that do not exist yet are created next to
-    /// the source file: values-xx/ (Android), xx.lproj/ (iOS), Base.xx.resx (resx).
+    /// the source file: values-xx/ (Android), xx.lproj/ (iOS), Base.xx.resx (resx),
+    /// Base.xx.json (JSON) or xx.json (i18next, where the source file is named after its language).
     /// </summary>
     public static TranslationResourceSet Create(IResourceBackend backend, List<LanguageInfo> languages)
     {
@@ -47,8 +48,19 @@ public sealed class TranslationResourceSet
             "resx" => code => System.IO.Path.Combine(
                 System.IO.Path.GetDirectoryName(source) ?? "",
                 $"{languages.First(l => l.IsDefault).BaseName}.{code}.resx"),
+            "json" or "i18next" => code => System.IO.Path.Combine(
+                System.IO.Path.GetDirectoryName(source) ?? "",
+                JsonTargetFileName(System.IO.Path.GetFileNameWithoutExtension(source), languages.First(l => l.IsDefault).BaseName, code)),
             _ => null
         };
+
+        static string JsonTargetFileName(string sourceName, string baseName, string code)
+        {
+            // strings.json / strings.en.json → strings.it.json; en.json (i18next) → it.json
+            var standard = sourceName.Equals(baseName, StringComparison.OrdinalIgnoreCase) ||
+                           sourceName.StartsWith(baseName + ".", StringComparison.OrdinalIgnoreCase);
+            return standard ? $"{baseName}.{code}.json" : $"{code}.json";
+        }
 
         return new TranslationResourceSet
         {
