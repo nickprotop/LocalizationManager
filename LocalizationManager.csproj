@@ -35,7 +35,7 @@
     <PackageReference Include="Swashbuckle.AspNetCore" Version="11.0.1" />
 
     <!-- Web GUI components -->
-    <PackageReference Include="Radzen.Blazor" Version="13.4.2" />
+    <PackageReference Include="Radzen.Blazor" Version="$(RadzenBlazorVersion)" />
   </ItemGroup>
 
   <ItemGroup>
@@ -95,19 +95,43 @@
     <EmbeddedResource Include="wwwroot\**\*" />
   </ItemGroup>
 
-  <!-- Copy Radzen static assets to wwwroot for embedding in single-file executable -->
-  <Target Name="CopyRadzenAssets" BeforeTargets="Build" Condition="!Exists('wwwroot/lib/radzen/Radzen.Blazor.js')">
+  <!-- Since .NET 10 the Blazor framework script is no longer embedded in Microsoft.AspNetCore.Components.Server;
+       it ships as a static web asset (Microsoft.AspNetCore.App.Internal.Assets). The web UI serves wwwroot from
+       embedded resources so the single-file executable needs no loose files, so embed the script the same way. -->
+  <Target Name="EmbedBlazorServerScript" BeforeTargets="SplitResourcesByCulture">
+    <Error Condition="!Exists('$(BlazorFrameworkStaticWebAssetRoot)/blazor.server.js')"
+           Text="Blazor framework script not found at '$(BlazorFrameworkStaticWebAssetRoot)/blazor.server.js'. Run dotnet restore." />
+    <ItemGroup>
+      <EmbeddedResource Include="$(BlazorFrameworkStaticWebAssetRoot)/blazor.server.js"
+                        LogicalName="LocalizationManager.wwwroot._framework.blazor.server.js" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Radzen.Blazor version: used by the PackageReference and by CopyRadzenAssets below -->
+  <PropertyGroup>
+    <RadzenBlazorVersion>13.4.2</RadzenBlazorVersion>
+  </PropertyGroup>
+
+  <!-- Copy Radzen static assets to wwwroot for embedding in single-file executable.
+       Re-copies whenever RadzenBlazorVersion changes (tracked by a version stamp file). -->
+  <Target Name="CopyRadzenAssets" BeforeTargets="Build" Condition="!Exists('wwwroot/lib/radzen/radzen-$(RadzenBlazorVersion).stamp')">
     <PropertyGroup>
-      <RadzenPackagePath>$(NuGetPackageRoot)radzen.blazor/6.0.0/staticwebassets</RadzenPackagePath>
+      <RadzenPackagePath>$(NuGetPackageRoot)radzen.blazor/$(RadzenBlazorVersion)/staticwebassets</RadzenPackagePath>
     </PropertyGroup>
     <ItemGroup>
-      <RadzenCssFiles Include="$(RadzenPackagePath)/**/*.css" />
+      <RadzenOldFiles Include="wwwroot/lib/radzen/**/*" />
+      <RadzenCssFiles Include="$(RadzenPackagePath)/css/**/*.css" />
+      <RadzenFontFiles Include="$(RadzenPackagePath)/fonts/**/*" />
       <RadzenJsFile Include="$(RadzenPackagePath)/Radzen.Blazor.js" />
     </ItemGroup>
+    <Error Condition="!Exists('$(RadzenPackagePath)/Radzen.Blazor.js')" Text="Radzen.Blazor $(RadzenBlazorVersion) static assets not found at $(RadzenPackagePath). Run dotnet restore." />
+    <Delete Files="@(RadzenOldFiles)" />
     <MakeDir Directories="wwwroot/lib/radzen" />
-    <Copy SourceFiles="@(RadzenCssFiles)" DestinationFolder="wwwroot/lib/radzen/%(RecursiveDir)" SkipUnchangedFiles="true" />
-    <Copy SourceFiles="@(RadzenJsFile)" DestinationFolder="wwwroot/lib/radzen" SkipUnchangedFiles="true" />
-    <Message Importance="high" Text="Copied Radzen assets to wwwroot/lib/radzen/" />
+    <Copy SourceFiles="@(RadzenCssFiles)" DestinationFolder="wwwroot/lib/radzen/css/%(RecursiveDir)" />
+    <Copy SourceFiles="@(RadzenFontFiles)" DestinationFolder="wwwroot/lib/radzen/fonts/%(RecursiveDir)" />
+    <Copy SourceFiles="@(RadzenJsFile)" DestinationFolder="wwwroot/lib/radzen" />
+    <Touch Files="wwwroot/lib/radzen/radzen-$(RadzenBlazorVersion).stamp" AlwaysCreate="true" />
+    <Message Importance="high" Text="Copied Radzen.Blazor $(RadzenBlazorVersion) assets to wwwroot/lib/radzen/" />
   </Target>
 
 </Project>
