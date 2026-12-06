@@ -126,7 +126,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'  # @vscode/vsce 4.x (OIDC publishing) needs Node 22+
 
       - name: Install extension dependencies
         run: |
@@ -155,16 +155,18 @@ jobs:
           echo "Generated VSIX files:"
           ls -la *.vsix
 
+      # Trusted publishing: Azure DevOps global PATs were retired on 2026-12-01. vsce --oidc exchanges
+      # the job's GitHub OIDC token (id-token: write) for a 15-minute Marketplace credential.
+      # Requires a Trusted Publishing policy on the Marketplace publisher for this repository and
+      # workflow file (release.yml). Each vsce invocation requests and exchanges its own OIDC token.
       - name: Publish to VS Code Marketplace
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
         run: |
           cd vscode-extension
 
           # Publish each platform-specific VSIX
           for vsix in *.vsix; do
             echo "Publishing $vsix..."
-            npx vsce publish --packagePath "$vsix" --pat "$VSCE_PAT"
+            npx --yes @vscode/vsce@4 publish --oidc --packagePath "$vsix"
           done
 
           echo "✓ All platform packages published to Marketplace"
