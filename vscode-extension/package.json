@@ -177,7 +177,12 @@
           "items": {
             "type": "string"
           },
-          "default": ["Resources", "Strings", "Labels", "Messages"],
+          "default": [
+            "Resources",
+            "Strings",
+            "Labels",
+            "Messages"
+          ],
           "description": "Resource class names to detect in code"
         },
         "lrm.localizationMethods": {
@@ -185,7 +190,13 @@
           "items": {
             "type": "string"
           },
-          "default": ["GetString", "GetLocalizedString", "Translate", "L", "T"],
+          "default": [
+            "GetString",
+            "GetLocalizedString",
+            "Translate",
+            "L",
+            "T"
+          ],
           "description": "Localization method names to detect in code"
         },
         "lrm.enablePlaceholderValidation": {
@@ -285,7 +296,7 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "pretest": "npm run compile && npm run lint",
-    "lint": "eslint src --ext ts",
+    "lint": "eslint src",
     "test": "node ./out/test/runTest.js",
     "test:unit": "mocha --require src/test/setup.js --require ts-node/register 'src/test/unit/**/*.test.ts'",
     "package": "vsce package",
@@ -299,23 +310,28 @@
     "package:all": "bash ./scripts/package-all.sh"
   },
   "devDependencies": {
-    "@types/node": "^20.0.0",
+    "@eslint/js": "^10.0.1",
+    "@stylistic/eslint-plugin": "^6.0.1",
+    "@types/chai": "^5.2.3",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^20.19.43",
+    "@types/sinon": "^22.0.2",
     "@types/vscode": "^1.80.0",
-    "@types/mocha": "^10.0.0",
-    "@types/chai": "^4.3.0",
-    "@types/sinon": "^17.0.0",
-    "@typescript-eslint/eslint-plugin": "^6.0.0",
-    "@typescript-eslint/parser": "^6.0.0",
-    "@vscode/test-electron": "^2.3.0",
-    "chai": "^4.3.0",
-    "eslint": "^8.40.0",
-    "mocha": "^10.2.0",
-    "sinon": "^17.0.0",
-    "ts-node": "^10.9.0",
-    "typescript": "^5.0.0",
-    "@vscode/vsce": "^2.20.0"
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.1.1",
+    "chai": "^6.3.0",
+    "eslint": "^10.16.0",
+    "mocha": "^12.0.3",
+    "sinon": "^22.1.0",
+    "ts-node": "^10.9.2",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0"
   },
   "dependencies": {
-    "axios": "^1.6.0"
+    "axios": "^1.22.0"
+  },
+  "overrides": {
+    "glob": "^14.0.6",
+    "minimatch": "^11.0.10"
   }
 }
