@@ -14,6 +14,13 @@ using Xunit;
 namespace LocalizationManager.Tests.IntegrationTests;
 
 /// <summary>
+/// Tests that run `lrm translate` share the static TranslateCommand.ProviderFactoryOverride, and
+/// some capture the process-wide console, so they run on their own.
+/// </summary>
+[CollectionDefinition("TranslateCommand", DisableParallelization = true)]
+public sealed class TranslateCommandCollection { }
+
+/// <summary>
 /// What `lrm translate` reports at the end: texts left untranslated (failures) and texts that
 /// came back the same as the source, both by key.
 /// </summary>
