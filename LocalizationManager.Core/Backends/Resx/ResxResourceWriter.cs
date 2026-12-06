@@ -34,77 +34,297 @@ namespace LocalizationManager.Core.Backends.Resx;
 public class ResxResourceWriter : IResourceWriter
 {
     /// <inheritdoc />
+    /// <remarks>
+    /// An existing file keeps its layout: unchanged entries are written byte for byte, line endings
+    /// and byte-order mark are kept, and new &lt;data&gt; entries follow the style of the file's
+    /// entries (one line, or &lt;value&gt; on its own line), with the same indentation. A file that
+    /// does not exist yet copies the header block and entry style of
+    /// <see cref="ResourceFile.LayoutTemplatePath"/> (the source file) when set; a file with no
+    /// entries takes its entry style from there too. Otherwise the standard multi-line layout is used.
+    /// </remarks>
     public void Write(ResourceFile file)
     {
         try
         {
-            // Load existing file to preserve structure
-            // Only load if file exists AND has content (not empty)
             var filePath = file.Language.FilePath;
             if (string.IsNullOrEmpty(filePath))
             {
                 throw new ArgumentException("FilePath is required for file-based writing", nameof(file));
             }
 
-            var fileInfo = new FileInfo(filePath);
-            XDocument xdoc;
-            if (fileInfo.Exists && fileInfo.Length > 0)
+            var existing = LoadPreservingLayout(filePath);
+            var template = existing == null || DataLayout.Detect(existing.Document.Root) == null
+                ? LoadPreservingLayout(file.LayoutTemplatePath)
+                : null;
+
+            LoadedResx loaded;
+            if (existing != null)
             {
-                using var xmlReader = XmlReader.Create(filePath, ResxResourceReader.CreateSecureXmlSettings());
-                xdoc = XDocument.Load(xmlReader);
+                loaded = existing;
+            }
+            else if (template != null)
+            {
+                loaded = template with { Document = new XDocument(template.Document) };
+                RemoveDataSection(loaded.Document.Root!);
             }
             else
             {
-                xdoc = CreateNewResxDocument();
+                WriteStandardLayout(file, CreateNewResxDocument());
+                return;
             }
 
-            var root = xdoc.Root;
-            if (root == null)
-            {
-                throw new InvalidOperationException("Invalid XML structure: missing root element");
-            }
+            var root = loaded.Document.Root ?? throw new InvalidOperationException("Invalid XML structure: missing root element");
+            var layout = DataLayout.Detect(root) ?? DataLayout.Detect(template?.Document.Root) ?? DataLayout.Standard;
 
-            // Check if there are duplicate keys in file.Entries (case-insensitive per ResX specification)
-            var hasDuplicates = file.Entries
-                .GroupBy(e => e.Key, StringComparer.OrdinalIgnoreCase)
-                .Any(g => g.Count() > 1);
-
-            if (hasDuplicates)
-            {
-                // Handle duplicates: match by occurrence order
-                WriteWithDuplicates(root, file.Entries);
-            }
-            else
-            {
-                // Use optimized dictionary approach for unique keys
-                WriteWithUniqueKeys(root, file.Entries);
-            }
-
-            // Save with proper formatting using atomic write to prevent file corruption.
-            // We re-indent the whole document on save (via NormalizeWhitespace) so newly
-            // added <data> elements get the same multi-line layout as existing/hand-edited
-            // entries instead of being collapsed onto a single line (issue #6). The
-            // standard .resx layout is 2-space indentation, which is idempotent for
-            // already-formatted files.
-            NormalizeWhitespace(xdoc.Root!);
-
-            var tempPath = file.Language.FilePath + $".tmp.{Guid.NewGuid()}";
-            try
-            {
-                SaveIndented(xdoc, tempPath);
-                File.Move(tempPath, file.Language.FilePath, overwrite: true);
-            }
-            finally
-            {
-                if (File.Exists(tempPath))
-                    File.Delete(tempPath);
-            }
+            WriteEntries(root, file.Entries, layout);
+            SaveAtomically(filePath, path => SavePreservingLayout(loaded, path));
         }
         catch (Exception ex)
         {
             throw new InvalidOperationException(
                 $"Failed to write .resx file '{file.Language.FilePath}': {ex.Message}", ex);
         }
+    }
+
+    /// <summary>
+    /// Writes a brand-new document in the standard multi-line, 2-space layout (issue #6).
+    /// </summary>
+    private void WriteStandardLayout(ResourceFile file, XDocument xdoc)
+    {
+        WriteEntries(xdoc.Root!, file.Entries, layout: null);
+        NormalizeWhitespace(xdoc.Root!);
+        SaveAtomically(file.Language.FilePath, path => SaveIndented(xdoc, path));
+    }
+
+    private void WriteEntries(XElement root, List<ResourceEntry> entries, DataLayout? layout)
+    {
+        // Check if there are duplicate keys in file.Entries (case-insensitive per ResX specification)
+        var hasDuplicates = entries
+            .GroupBy(e => e.Key, StringComparer.OrdinalIgnoreCase)
+            .Any(g => g.Count() > 1);
+
+        if (hasDuplicates)
+        {
+            // Handle duplicates: match by occurrence order
+            WriteWithDuplicates(root, entries, layout);
+        }
+        else
+        {
+            // Use optimized dictionary approach for unique keys
+            WriteWithUniqueKeys(root, entries, layout);
+        }
+    }
+
+    private static void SaveAtomically(string filePath, Action<string> save)
+    {
+        // Atomic write (temporary file + rename) to prevent file corruption
+        var tempPath = filePath + $".tmp.{Guid.NewGuid()}";
+        try
+        {
+            save(tempPath);
+            File.Move(tempPath, filePath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+                File.Delete(tempPath);
+        }
+    }
+
+    /// <summary>A loaded .resx with the formatting details XML parsing does not keep.</summary>
+    private sealed record LoadedResx(XDocument Document, string NewLine, bool ByteOrderMark, string Prolog, string Epilog);
+
+    /// <summary>
+    /// Loads a file with all whitespace kept, or returns null when it does not exist or is empty.
+    /// </summary>
+    private static LoadedResx? LoadPreservingLayout(string? path)
+    {
+        if (string.IsNullOrEmpty(path) || !File.Exists(path))
+        {
+            return null;
+        }
+
+        var bytes = File.ReadAllBytes(path);
+        if (bytes.Length == 0)
+        {
+            return null;
+        }
+
+        var bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
+        var text = new System.Text.UTF8Encoding(false).GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0));
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        using var reader = XmlReader.Create(new StringReader(text), ResxResourceReader.CreateSecureXmlSettings());
+        var doc = XDocument.Load(reader, LoadOptions.PreserveWhitespace);
+
+        // Text around the root element (declaration line break, trailing newline) is not part of the tree
+        var rootStart = text.IndexOf("<root", StringComparison.Ordinal);
+        var declarationEnd = text.IndexOf("?>", StringComparison.Ordinal);
+        var prolog = declarationEnd >= 0 && declarationEnd < rootStart
+            ? text[(declarationEnd + 2)..rootStart]
+            : "";
+        var rootEnd = text.LastIndexOf('>');
+        var epilog = rootEnd >= 0 ? text[(rootEnd + 1)..] : "";
+
+        return new LoadedResx(
+            doc,
+            text.Contains("\r\n") ? "\r\n" : "\n",
+            bom,
+            prolog.Trim().Length == 0 ? prolog : "\n",
+            epilog.Trim().Length == 0 ? epilog : "");
+    }
+
+    /// <summary>
+    /// Saves without re-indenting: every whitespace node of the document is written as it is.
+    /// </summary>
+    private static void SavePreservingLayout(LoadedResx loaded, string path)
+    {
+        var doc = loaded.Document;
+        var settings = new XmlWriterSettings
+        {
+            Indent = false,
+            NewLineChars = loaded.NewLine,
+            NewLineHandling = NewLineHandling.Replace,
+            OmitXmlDeclaration = true
+        };
+
+        var sb = new System.Text.StringBuilder();
+        if (doc.Declaration != null)
+        {
+            sb.Append(doc.Declaration).Append(loaded.Prolog.Replace("\r\n", "\n"));
+        }
+
+        using (var sw = new StringWriter(sb))
+        using (var writer = XmlWriter.Create(sw, settings))
+        {
+            doc.Root!.Save(writer);
+        }
+
+        sb.Append(loaded.Epilog.Replace("\r\n", "\n"));
+        var text = sb.ToString().Replace("\r\n", "\n");
+        if (loaded.NewLine != "\n")
+        {
+            text = text.Replace("\n", loaded.NewLine);
+        }
+
+        File.WriteAllText(path, text, new System.Text.UTF8Encoding(loaded.ByteOrderMark));
+    }
+
+    /// <summary>
+    /// Removes the &lt;data&gt; entries (and everything after the first one) from a template, keeping
+    /// the header block: comments, schema and &lt;resheader&gt; elements before the first entry.
+    /// </summary>
+    private static void RemoveDataSection(XElement root)
+    {
+        var first = root.Elements("data").FirstOrDefault();
+        if (first == null)
+        {
+            return;
+        }
+
+        var start = first.PreviousNode is XText { } ws && string.IsNullOrWhiteSpace(ws.Value) ? (XNode)ws : first;
+        var trailing = root.LastNode is XText { } last && string.IsNullOrWhiteSpace(last.Value) ? last : null;
+        for (var node = start; node != null && node != trailing;)
+        {
+            var next = node.NextNode;
+            node.Remove();
+            node = next;
+        }
+    }
+
+    /// <summary>
+    /// How &lt;data&gt; entries are laid out in a file.
+    /// </summary>
+    private sealed record DataLayout(string Indent, bool SingleLine, string ChildIndent)
+    {
+        /// <summary>Standard .resx layout: 2-space indent, &lt;value&gt; on its own line.</summary>
+        public static readonly DataLayout Standard = new("  ", false, "    ");
+
+        /// <summary>The layout of the last &lt;data&gt; entry, or null when there is none.</summary>
+        public static DataLayout? Detect(XElement? root)
+        {
+            var data = root?.Elements("data").LastOrDefault();
+            if (data == null)
+            {
+                return null;
+            }
+
+            var indent = IndentBefore(data) ?? Standard.Indent;
+            var childWhitespace = data.Nodes().OfType<XText>()
+                .FirstOrDefault(t => string.IsNullOrWhiteSpace(t.Value) && t.Value.Contains('\n'));
+            return childWhitespace == null
+                ? new DataLayout(indent, true, indent + "  ")
+                : new DataLayout(indent, false, AfterLastNewLine(childWhitespace.Value));
+        }
+
+        private static string? IndentBefore(XNode node)
+            => node.PreviousNode is XText text && string.IsNullOrWhiteSpace(text.Value) && text.Value.Contains('\n')
+                ? AfterLastNewLine(text.Value)
+                : null;
+
+        private static string AfterLastNewLine(string whitespace)
+            => whitespace[(whitespace.LastIndexOf('\n') + 1)..];
+
+        /// <summary>Formats an element in this layout (child line breaks for multi-line entries).</summary>
+        public XElement Format(XElement data)
+        {
+            if (!SingleLine)
+            {
+                foreach (var child in data.Elements().ToList())
+                {
+                    child.AddBeforeSelf(new XText("\n" + ChildIndent));
+                }
+                data.Add(new XText("\n" + Indent));
+            }
+            return data;
+        }
+    }
+
+    /// <summary>
+    /// Appends a new &lt;data&gt; element after the last element of the root, on its own line.
+    /// Without a layout (standard documents re-indented on save) it is simply added.
+    /// </summary>
+    private static void AppendData(XElement root, XElement data, DataLayout? layout)
+    {
+        if (layout == null)
+        {
+            root.Add(data);
+            return;
+        }
+
+        layout.Format(data);
+        var lastElement = root.Elements().LastOrDefault();
+        if (lastElement != null)
+        {
+            lastElement.AddAfterSelf(new XText("\n" + layout.Indent), data);
+        }
+        else
+        {
+            var trailing = root.LastNode is XText t && string.IsNullOrWhiteSpace(t.Value) ? t : null;
+            if (trailing != null)
+            {
+                trailing.AddBeforeSelf(new XText("\n" + layout.Indent), data);
+            }
+            else
+            {
+                root.Add(new XText("\n" + layout.Indent), data, new XText("\n"));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Removes a &lt;data&gt; element together with the line break in front of it.
+    /// </summary>
+    private static void RemoveData(XElement data)
+    {
+        if (data.PreviousNode is XText text && string.IsNullOrWhiteSpace(text.Value))
+        {
+            text.Remove();
+        }
+        data.Remove();
     }
 
     /// <inheritdoc />
@@ -226,7 +446,7 @@ public class ResxResourceWriter : IResourceWriter
     /// <summary>
     /// Writes entries when all keys are unique (optimized path).
     /// </summary>
-    private void WriteWithUniqueKeys(XElement root, List<ResourceEntry> entries)
+    private void WriteWithUniqueKeys(XElement root, List<ResourceEntry> entries, DataLayout? layout)
     {
         // Build a dictionary of new entries for quick lookup (case-insensitive per ResX specification)
         var newEntries = entries.ToDictionary(e => e.Key, StringComparer.OrdinalIgnoreCase);
@@ -247,7 +467,7 @@ public class ResxResourceWriter : IResourceWriter
             else
             {
                 // Remove entries that are no longer present or are duplicate occurrences
-                dataElement.Remove();
+                RemoveData(dataElement);
             }
         }
 
@@ -256,7 +476,7 @@ public class ResxResourceWriter : IResourceWriter
         {
             if (!processedKeys.Contains(entry.Key))
             {
-                root.Add(CreateDataElement(entry));
+                AppendData(root, CreateDataElement(entry), layout);
             }
         }
     }
@@ -264,7 +484,7 @@ public class ResxResourceWriter : IResourceWriter
     /// <summary>
     /// Writes entries when there are duplicate keys (handles occurrence matching).
     /// </summary>
-    private void WriteWithDuplicates(XElement root, List<ResourceEntry> entries)
+    private void WriteWithDuplicates(XElement root, List<ResourceEntry> entries, DataLayout? layout)
     {
         // Track which entries have been written (case-insensitive per ResX specification)
         var entryIndices = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -303,7 +523,7 @@ public class ResxResourceWriter : IResourceWriter
             else
             {
                 // This occurrence no longer exists in entries - remove it
-                dataElement.Remove();
+                RemoveData(dataElement);
             }
 
             dataElementIndex++;
@@ -314,7 +534,7 @@ public class ResxResourceWriter : IResourceWriter
         {
             if (!processedEntryIndices.Contains(i))
             {
-                root.Add(CreateDataElement(entries[i]));
+                AppendData(root, CreateDataElement(entries[i]), layout);
             }
         }
     }
@@ -344,12 +564,26 @@ public class ResxResourceWriter : IResourceWriter
             }
             else
             {
-                dataElement.Add(new XElement("comment", entry.Comment));
+                var comment = new XElement("comment", entry.Comment);
+                var valueElement2 = dataElement.Element("value");
+                if (valueElement2?.PreviousNode is XText indent && string.IsNullOrWhiteSpace(indent.Value))
+                {
+                    // Multi-line entry: same line break and indentation as <value>
+                    valueElement2.AddAfterSelf(new XText(indent.Value), comment);
+                }
+                else
+                {
+                    dataElement.Add(comment);
+                }
             }
         }
         else if (commentElement != null)
         {
-            // Remove comment if it's now empty
+            // Remove comment if it's now empty (with its line break)
+            if (commentElement.PreviousNode is XText text && string.IsNullOrWhiteSpace(text.Value))
+            {
+                text.Remove();
+            }
             commentElement.Remove();
         }
     }

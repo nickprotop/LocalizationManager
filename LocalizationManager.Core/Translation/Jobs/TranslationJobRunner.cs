@@ -200,6 +200,8 @@ public sealed class TranslationJobRunner
             file = new ResourceFile { Language = info, Entries = new List<ResourceEntry>() };
         }
 
+        // Writers that support it (.resx) copy the source file's layout into new or empty targets
+        file.LayoutTemplatePath ??= sourceFile.Language.FilePath;
         return new TargetState(set, sourceFile, file);
     }
 

@@ -1034,6 +1034,15 @@ What happens:
   When output is redirected, plain progress lines go to stderr.
 - **Several files**: `--files` takes names or globs (`strings.xml,plurals.xml`, `*.xml`, `all`).
   Files without strings (colors.xml, dimens.xml) are ignored; missing target files are created.
+- **New languages**: a requested language without a file yet is created next to the source:
+  `values-it/strings.xml` (Android), `it.lproj/Localizable.strings` (iOS),
+  `WebStrings.it.resx` (resx).
+- **resx layout**: written `.resx` files keep their layout, so a translation run only adds
+  lines to the diff. Unchanged entries stay byte for byte (line endings and byte-order mark
+  too), and new `<data>` entries follow the file's style: one line
+  (`<data name="k" xml:space="preserve"><value>…</value></data>`) or `<value>` on its own line,
+  with the same indentation. A new or still empty target file copies the source file's header
+  block and entry style.
 
 ### Non-translatable texts
 

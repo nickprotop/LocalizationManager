@@ -58,6 +58,13 @@ public class ResourceFile
     public bool IsModified { get; set; } = false;
 
     /// <summary>
+    /// A file of the same set (normally the source language file) whose layout is copied when this
+    /// file does not exist yet or has no entries of its own to take the layout from. Used by the
+    /// .resx writer: header block, indentation, one-line or multi-line &lt;data&gt; entries.
+    /// </summary>
+    public string? LayoutTemplatePath { get; set; }
+
+    /// <summary>
     /// Stores the original header from the resource file for preservation.
     /// Used by Po backend to maintain original copyright, translator info, etc.
     /// </summary>

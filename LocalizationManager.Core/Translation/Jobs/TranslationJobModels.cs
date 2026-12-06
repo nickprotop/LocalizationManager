@@ -29,8 +29,8 @@ public sealed class TranslationResourceSet
     public Func<string, string?>? TargetPathResolver { get; init; }
 
     /// <summary>
-    /// Creates a set for a backend. For Android and iOS, files for languages that do not exist yet
-    /// are created next to the source file (values-xx/, xx.lproj/).
+    /// Creates a set for a backend. Files for languages that do not exist yet are created next to
+    /// the source file: values-xx/ (Android), xx.lproj/ (iOS), Base.xx.resx (resx).
     /// </summary>
     public static TranslationResourceSet Create(IResourceBackend backend, List<LanguageInfo> languages)
     {
@@ -44,6 +44,9 @@ public sealed class TranslationResourceSet
                 root, Backends.Android.AndroidCultureMapper.CodeToFolder(code), fileName),
             "ios" when root != null => code => System.IO.Path.Combine(
                 root, Backends.iOS.IosCultureMapper.CodeToLproj(code), fileName),
+            "resx" => code => System.IO.Path.Combine(
+                System.IO.Path.GetDirectoryName(source) ?? "",
+                $"{languages.First(l => l.IsDefault).BaseName}.{code}.resx"),
             _ => null
         };
 
