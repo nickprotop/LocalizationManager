@@ -176,4 +176,67 @@ public class ResxTranslationTests : IDisposable
 
         Assert.Equal(Header + Data("Cancel", "Annulla") + Footer, Read("WebStrings.it.resx"));
     }
+
+    // ---- Keys that are never translated (resx has no translatable="false") ----
+
+    private void WriteDatePatterns() => WriteFile("WebStrings.resx", Header +
+        Data("date_long", "EEEE d MMMM yyyy") +
+        Data("date_short", "d MMM") +
+        "  <data name=\"time_format\" xml:space=\"preserve\"><value>HH:mm</value><comment>java.time pattern, notranslate</comment></data>\n" +
+        Data("Save", "Save") +
+        Footer);
+
+    [Fact]
+    public async Task RunAsync_DoNotTranslateKeys_SkipsMatchingKeysInAnyFormat()
+    {
+        WriteDatePatterns();
+        var handler = new FakeDeepLHandler();
+        var options = new TranslationJobOptions
+        {
+            SourceLanguage = "en",
+            TargetLanguages = new[] { "it" },
+            CreateBackups = false,
+            DoNotTranslateKeys = new[] { "date_*" }
+        };
+
+        var result = await new TranslationJobRunner(FakeDeepLHandler.CreateProvider(handler)).RunAsync(new[] { Set() }, options);
+
+        var sent = handler.Calls.SelectMany(c => c.Texts).ToList();
+        Assert.DoesNotContain(sent, t => t.Contains("yyyy") || t.Contains("MMM") || t.Contains("HH:mm"));
+        Assert.Equal(3, result.Languages[0].NonTranslatable);
+        var it = Read("WebStrings.it.resx");
+        Assert.DoesNotContain("date_long", it);
+        Assert.DoesNotContain("time_format", it);
+        Assert.Contains("[IT]Save", it);
+    }
+
+    [Theory]
+    [InlineData("notranslate")]
+    [InlineData("NoTranslate: java.time pattern")]
+    [InlineData("[notranslate]")]
+    public async Task RunAsync_NoTranslateMarkerInTheComment_SkipsTheKey(string comment)
+    {
+        WriteFile("WebStrings.resx", Header +
+            $"  <data name=\"pattern\" xml:space=\"preserve\"><value>EEEE d MMMM yyyy</value><comment>{comment}</comment></data>\n" +
+            Data("Save", "Save") + Footer);
+        var handler = new FakeDeepLHandler();
+
+        var result = await new TranslationJobRunner(FakeDeepLHandler.CreateProvider(handler)).RunAsync(new[] { Set() }, Options());
+
+        Assert.DoesNotContain(handler.Calls.SelectMany(c => c.Texts), t => t.Contains("yyyy"));
+        Assert.Equal(1, result.Languages[0].NonTranslatable);
+    }
+
+    [Fact]
+    public async Task RunAsync_CommentMerelyMentioningTranslation_IsTranslated()
+    {
+        WriteFile("WebStrings.resx", Header +
+            "  <data name=\"note\" xml:space=\"preserve\"><value>Close</value><comment>translators: no translation memory</comment></data>\n" +
+            Footer);
+
+        var result = await new TranslationJobRunner(FakeDeepLHandler.CreateProvider(new FakeDeepLHandler())).RunAsync(new[] { Set() }, Options());
+
+        Assert.Equal(0, result.Languages[0].NonTranslatable);
+        Assert.Equal(1, result.Languages[0].Translated);
+    }
 }

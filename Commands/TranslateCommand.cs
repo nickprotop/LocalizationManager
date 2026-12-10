@@ -182,6 +182,7 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
                 ContextMode = ParseContextMode(settings.ContextMode ?? config?.Translation?.ContextMode),
                 ContextFile = LoadContextFile(settings),
                 DoNotTranslateTerms = glossary?.DoNotTranslate,
+                DoNotTranslateKeys = config?.Translation?.DoNotTranslateKeys,
                 GlossaryIds = glossaryIds
             };
 

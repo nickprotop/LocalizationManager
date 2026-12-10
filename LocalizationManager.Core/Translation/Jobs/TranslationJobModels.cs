@@ -107,6 +107,12 @@ public sealed class TranslationJobOptions
     public IReadOnlyList<string>? DoNotTranslateTerms { get; init; }
 
     /// <summary>
+    /// Keys never translated, in any format: names or globs with * and ? (case-insensitive),
+    /// e.g. "date_*". Like Android's translatable="false", their target entries are left alone.
+    /// </summary>
+    public IReadOnlyList<string>? DoNotTranslateKeys { get; init; }
+
+    /// <summary>
     /// Formality per target language ("less", "more", "default"); key "*" applies to all others.
     /// </summary>
     public IReadOnlyDictionary<string, string>? Formality { get; init; }

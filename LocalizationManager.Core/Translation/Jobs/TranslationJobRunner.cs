@@ -25,6 +25,12 @@ public sealed class TranslationJobRunner
     private readonly object _cacheLock = new();
     private readonly object _resultLock = new();
     private PlaceholderProtector _protector = new();
+    private System.Text.RegularExpressions.Regex? _doNotTranslateKeys;
+
+    /// <summary>A "notranslate" word in a key's comment keeps it untranslated (formats without translatable="false").</summary>
+    private static readonly System.Text.RegularExpressions.Regex NoTranslateMarker = new(
+        @"(?<![\w-])notranslate(?![\w-])",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
     private List<string>? _warnings;
 
     public TranslationJobRunner(ITranslationProvider provider, TranslationCache? cache = null)
@@ -47,6 +53,7 @@ public sealed class TranslationJobRunner
     {
         var result = new TranslationJobResult();
         _protector = new PlaceholderProtector(options.DoNotTranslateTerms);
+        _doNotTranslateKeys = GlobsToRegex(options.DoNotTranslateKeys);
         _warnings = result.Warnings;
 
         // Read every source file once
@@ -313,8 +320,25 @@ public sealed class TranslationJobRunner
         }
     }
 
-    private static bool IsNonTranslatable(TargetState target, ResourceEntry entry)
-        => AndroidMarkers.IsNonTranslatable(entry, target.Source.Language.FilePath);
+    /// <summary>
+    /// Android translatable="false" (and donottranslate*.xml), keys matching
+    /// <see cref="TranslationJobOptions.DoNotTranslateKeys"/>, and keys whose comment says "notranslate".
+    /// </summary>
+    private bool IsNonTranslatable(TargetState target, ResourceEntry entry)
+        => AndroidMarkers.IsNonTranslatable(entry, target.Source.Language.FilePath) ||
+           _doNotTranslateKeys?.IsMatch(entry.Key) == true ||
+           entry.Comment != null && NoTranslateMarker.IsMatch(entry.Comment);
+
+    private static System.Text.RegularExpressions.Regex? GlobsToRegex(IReadOnlyList<string>? globs)
+    {
+        var patterns = globs?.Where(g => !string.IsNullOrWhiteSpace(g))
+            .Select(g => System.Text.RegularExpressions.Regex.Escape(g.Trim()).Replace(@"\*", ".*").Replace(@"\?", "."))
+            .ToList();
+        return patterns is { Count: > 0 }
+            ? new System.Text.RegularExpressions.Regex($"^(?:{string.Join("|", patterns)})$",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant)
+            : null;
+    }
 
     /// <summary>
     /// Source plural forms. For PO, msgid is the singular ("one") and msgid_plural the "other" form.

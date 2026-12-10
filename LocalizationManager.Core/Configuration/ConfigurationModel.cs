@@ -147,6 +147,13 @@ public class TranslationConfiguration
     public string? GlossaryFile { get; set; }
 
     /// <summary>
+    /// Keys that are never translated, in any format (names or globs with * and ?), e.g.
+    /// ["date_*", "*_pattern"]: formats without translatable="false" (resx, JSON, iOS) can keep
+    /// date patterns, URLs or codes as they are. A "notranslate" word in a key's comment does the same.
+    /// </summary>
+    public List<string>? DoNotTranslateKeys { get; set; }
+
+    /// <summary>
     /// Project context file (JSON with "project" and "keys", or plain text). Relative paths are
     /// resolved against the lrm.json directory. Default: lrm-context.json if present.
     /// </summary>

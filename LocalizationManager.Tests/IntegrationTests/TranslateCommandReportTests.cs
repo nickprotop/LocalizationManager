@@ -105,4 +105,32 @@ public class TranslateCommandReportTests : IDisposable
         Assert.Contains("1 text(s) possibly untranslated", text);
         Assert.Contains("it strings.xml paused: \"paused\"", text);
     }
+
+    [Fact]
+    public void DoNotTranslateKeys_FromLrmJson_AreNotSent()
+    {
+        _res.Write("values", "strings.xml", """
+            <resources>
+                <string name="date_long">EEEE d MMMM yyyy</string>
+                <string name="hello">Hello</string>
+            </resources>
+            """);
+        File.WriteAllText(Path.Combine(_res.ResPath, "lrm.json"),
+            """{ "Translation": { "DoNotTranslateKeys": ["date_*"] } }""");
+
+        var output = new StringWriter();
+        var original = Console.Out;
+        Console.SetOut(output);
+        try
+        {
+            Assert.Equal(0, new CommandApp<TranslateCommand>().Run(Args("--format", "json")));
+        }
+        finally
+        {
+            Console.SetOut(original);
+        }
+
+        Assert.DoesNotContain(_deepl.Calls.SelectMany(c => c.Texts), t => t.Contains("yyyy"));
+        Assert.DoesNotContain("date_long", _res.Read("values-it", "strings.xml"));
+    }
 }
