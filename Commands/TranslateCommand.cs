@@ -93,6 +93,10 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
         [CommandOption("--no-backup")]
         [Description("Skip creating backups before translating")]
         public bool NoBackup { get; set; }
+
+        [CommandOption("--reuse-from <PATH>")]
+        [Description("Another resource folder (any format, e.g. a web app's .resx next to an Android app): missing texts whose source text is identical there take its existing translation instead of a request. Repeatable")]
+        public string[]? ReuseFrom { get; set; }
     }
 
     public override async Task<int> ExecuteAsync(CommandContext context, Settings settings, CancellationToken cancellationToken = default)
@@ -183,6 +187,7 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
                 ContextFile = LoadContextFile(settings),
                 DoNotTranslateTerms = glossary?.DoNotTranslate,
                 DoNotTranslateKeys = config?.Translation?.DoNotTranslateKeys,
+                ReuseSources = LoadReuseSources(settings.ReuseFrom, config?.DefaultLanguageCode),
                 GlossaryIds = glossaryIds
             };
 
@@ -321,6 +326,12 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
 
         AnsiConsole.Write(table);
 
+        var reused = result.Languages.Sum(s => s.Reused);
+        if (reused > 0)
+        {
+            AnsiConsole.MarkupLine($"{reused:N0} text(s) {(dryRun ? "would be" : "were")} reused from --reuse-from (no characters sent).");
+        }
+
         if (result.Failures.Count > 0)
         {
             AnsiConsole.MarkupLine($"[red]{result.Failures.Count} text(s) were not written:[/]");
@@ -366,7 +377,8 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
                 failed = s.Failed,
                 requests = s.Requests,
                 characters = s.Characters,
-                fromCache = s.FromCache
+                fromCache = s.FromCache,
+                reused = s.Reused
             }),
             failures = result.Failures.Select(f => new
             {
@@ -511,6 +523,43 @@ public class TranslateCommand : AsyncCommand<TranslateCommand.Settings>
         }
 
         return ids;
+    }
+
+    /// <summary>
+    /// Resource sets to reuse translations from: the format of each folder is detected; Android
+    /// and iOS folders contribute every file.
+    /// </summary>
+    internal static List<TranslationResourceSet>? LoadReuseSources(string[]? paths, string? defaultLanguageCode)
+    {
+        if (paths == null || paths.Length == 0)
+        {
+            return null;
+        }
+
+        var sets = new List<TranslationResourceSet>();
+        foreach (var path in paths)
+        {
+            var full = System.IO.Path.GetFullPath(path);
+            if (!System.IO.Directory.Exists(full))
+            {
+                throw new System.IO.DirectoryNotFoundException($"--reuse-from: folder not found: {path}");
+            }
+
+            var backend = new Core.Backends.ResourceBackendFactory().ResolveFromPath(full);
+            if (ResourceSetDiscovery.SupportsMultipleFiles(backend.Name))
+            {
+                sets.AddRange(ResourceSetDiscovery.Discover(backend.Name, full, "*", defaultLanguageCode));
+            }
+            else
+            {
+                var languages = backend.Discovery.DiscoverLanguages(full);
+                if (languages.Any(l => l.IsDefault))
+                {
+                    sets.Add(TranslationResourceSet.Create(backend, languages));
+                }
+            }
+        }
+        return sets;
     }
 
     private static TranslationContextFile? LoadContextFile(Settings settings)

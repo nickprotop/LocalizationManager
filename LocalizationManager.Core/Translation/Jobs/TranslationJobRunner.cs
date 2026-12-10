@@ -118,6 +118,7 @@ public sealed class TranslationJobRunner
         // Collect targets and units
         var targets = new List<TargetState>();
         var units = new List<TranslationUnit>();
+        var reuse = BuildReuseIndex(options.ReuseSources, language);
         foreach (var (set, sourceFile) in sources)
         {
             var target = OpenTarget(set, sourceFile, language, result);
@@ -127,7 +128,7 @@ public sealed class TranslationJobRunner
             }
 
             targets.Add(target);
-            units.AddRange(BuildUnits(target, options, summary));
+            units.AddRange(BuildUnits(target, options, summary, reuse));
         }
 
         summary.Total = units.Count;
@@ -157,6 +158,7 @@ public sealed class TranslationJobRunner
             else
             {
                 var apiUnits = batch.Where(u => u.NeedsApi).ToList();
+                summary.Reused += batch.Count(u => u.ReusedText != null);
                 summary.Requests += RequestCount(apiUnits.Count);
                 summary.Characters += apiUnits.Sum(u => (long)u.Request.SourceText.Length);
             }
@@ -218,7 +220,8 @@ public sealed class TranslationJobRunner
         };
     }
 
-    private IEnumerable<TranslationUnit> BuildUnits(TargetState target, TranslationJobOptions options, LanguageSummary summary)
+    private IEnumerable<TranslationUnit> BuildUnits(
+        TargetState target, TranslationJobOptions options, LanguageSummary summary, IReadOnlyDictionary<string, string> reuse)
     {
         var isPo = target.Set.Backend.Name.Equals("po", StringComparison.OrdinalIgnoreCase);
         var sharedContext = options.ContextMode == ContextMode.Off
@@ -294,6 +297,7 @@ public sealed class TranslationJobRunner
         {
             var protect = Features?.SupportsProtectedXml == true;
             var plural = category != null;
+            var reused = reuse.GetValueOrDefault(sourceText);
             var context = sharedContext != null &&
                           TranslationContextBuilder.NeedsOwnContext(mode, entry, _protector.StripTokens(sourceText), options.ContextFile, plural)
                 ? TranslationContextBuilder.ForEntry(sharedContext, entry, options.ContextFile, plural)
@@ -304,7 +308,8 @@ public sealed class TranslationJobRunner
                 Source = entry,
                 PluralCategory = category,
                 SourceText = sourceText,
-                NeedsApi = _protector.HasTranslatableContent(sourceText),
+                ReusedText = reused,
+                NeedsApi = reused == null && _protector.HasTranslatableContent(sourceText),
                 Request = new TranslationRequest
                 {
                     SourceText = protect ? _protector.Protect(sourceText) : sourceText,
@@ -319,6 +324,83 @@ public sealed class TranslationJobRunner
             };
         }
     }
+
+    /// <summary>
+    /// Source text → translation into <paramref name="language"/> from the other resource sets.
+    /// A source text translated differently in several places takes its most common translation
+    /// (the first one on a tie).
+    /// </summary>
+    private static IReadOnlyDictionary<string, string> BuildReuseIndex(IReadOnlyList<TranslationResourceSet>? sets, string language)
+    {
+        var candidates = new Dictionary<string, List<(string Text, int Count)>>(StringComparer.Ordinal);
+        foreach (var set in sets ?? Array.Empty<TranslationResourceSet>())
+        {
+            var source = set.Languages.FirstOrDefault(l => l.IsDefault);
+            var target = set.Languages.FirstOrDefault(l => !l.IsDefault && SameLanguage(l.Code, language))
+                         ?? set.Languages.FirstOrDefault(l => !l.IsDefault && SameBaseLanguage(l.Code, language));
+            if (source == null || target == null)
+            {
+                continue;
+            }
+
+            var translated = new Dictionary<string, ResourceEntry>(StringComparer.Ordinal);
+            foreach (var entry in set.Backend.Reader.Read(target).Entries)
+            {
+                translated.TryAdd(entry.Key, entry);
+            }
+
+            foreach (var entry in set.Backend.Reader.Read(source).Entries)
+            {
+                if (!translated.TryGetValue(entry.Key, out var other))
+                {
+                    continue;
+                }
+
+                if (entry.IsPlural && entry.PluralForms != null && other.PluralForms != null)
+                {
+                    foreach (var (category, text) in entry.PluralForms)
+                    {
+                        Add(text, other.PluralForms.GetValueOrDefault(category));
+                    }
+                }
+                else if (!entry.IsPlural && !other.IsPlural)
+                {
+                    Add(entry.Value, other.Value);
+                }
+            }
+        }
+
+        return candidates.ToDictionary(
+            c => c.Key,
+            c => c.Value.Aggregate((best, next) => next.Count > best.Count ? next : best).Text,
+            StringComparer.Ordinal);
+
+        void Add(string? sourceText, string? translation)
+        {
+            if (string.IsNullOrWhiteSpace(sourceText) || string.IsNullOrWhiteSpace(translation))
+            {
+                return;
+            }
+
+            if (!candidates.TryGetValue(sourceText, out var list))
+            {
+                candidates[sourceText] = list = new List<(string, int)>();
+            }
+
+            var index = list.FindIndex(x => x.Text == translation);
+            if (index >= 0)
+            {
+                list[index] = (translation, list[index].Count + 1);
+            }
+            else
+            {
+                list.Add((translation, 1));
+            }
+        }
+    }
+
+    private static bool SameLanguage(string a, string b)
+        => a.Replace('_', '-').Equals(b.Replace('_', '-'), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Android translatable="false" (and donottranslate*.xml), keys matching
@@ -555,6 +637,11 @@ public sealed class TranslationJobRunner
     /// <summary>The restored translation of a unit and, if it cannot be written, why.</summary>
     private (string? Text, string? Problem) Evaluate(TranslationUnit unit)
     {
+        if (unit.ReusedText != null)
+        {
+            return (unit.ReusedText, _protector.Verify(unit.SourceText, unit.ReusedText));
+        }
+
         if (!unit.NeedsApi)
         {
             // Only placeholders / numbers / punctuation: keep the source as is
@@ -640,6 +727,10 @@ public sealed class TranslationJobRunner
         target.Dirty = true;
         target.File.IsModified = true;
         summary.Translated++;
+        if (unit.ReusedText != null)
+        {
+            summary.Reused++;
+        }
     }
 
     /// <summary>
@@ -763,6 +854,9 @@ public sealed class TranslationJobRunner
         public required string SourceText { get; init; }
         public required TranslationRequest Request { get; set; }
         public bool NeedsApi { get; init; } = true;
+
+        /// <summary>Another resource set's translation of the identical source text, used instead of a request.</summary>
+        public string? ReusedText { get; init; }
         public string? RawResult { get; set; }
 
         /// <summary>The provider response (not from the cache), stored once verified.</summary>

@@ -133,4 +133,32 @@ public class TranslateCommandReportTests : IDisposable
         Assert.DoesNotContain(_deepl.Calls.SelectMany(c => c.Texts), t => t.Contains("yyyy"));
         Assert.DoesNotContain("date_long", _res.Read("values-it", "strings.xml"));
     }
+
+    [Fact]
+    public void ReuseFrom_FillsIdenticalTextsFromAnotherSetAndReportsThem()
+    {
+        var web = Path.Combine(Path.GetDirectoryName(_res.ResPath)!, "web");
+        Directory.CreateDirectory(web);
+        File.WriteAllText(Path.Combine(web, "WebStrings.resx"),
+            UnitTests.Translation.ResxTranslationTests.Header + UnitTests.Translation.ResxTranslationTests.Data("Hi", "Hello") + "</root>\n");
+        File.WriteAllText(Path.Combine(web, "WebStrings.it.resx"),
+            UnitTests.Translation.ResxTranslationTests.Header + UnitTests.Translation.ResxTranslationTests.Data("Hi", "Ciao") + "</root>\n");
+
+        var output = new StringWriter();
+        var original = Console.Out;
+        Console.SetOut(output);
+        try
+        {
+            Assert.Equal(0, new CommandApp<TranslateCommand>().Run(Args("--reuse-from", web, "--format", "json")));
+        }
+        finally
+        {
+            Console.SetOut(original);
+        }
+
+        Assert.DoesNotContain("Hello", _deepl.Calls.SelectMany(c => c.Texts));
+        Assert.Contains("<string name=\"hello\">Ciao</string>", _res.Read("values-it", "strings.xml"));
+        using var json = JsonDocument.Parse(output.ToString());
+        Assert.Equal(1, json.RootElement.GetProperty("languages")[0].GetProperty("reused").GetInt32());
+    }
 }

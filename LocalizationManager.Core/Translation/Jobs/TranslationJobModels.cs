@@ -113,6 +113,12 @@ public sealed class TranslationJobOptions
     public IReadOnlyList<string>? DoNotTranslateKeys { get; init; }
 
     /// <summary>
+    /// Other resource sets whose existing translations are reused: a missing text whose source
+    /// text is identical to a source text there takes that set's translation, without a request.
+    /// </summary>
+    public IReadOnlyList<TranslationResourceSet>? ReuseSources { get; init; }
+
+    /// <summary>
     /// Formality per target language ("less", "more", "default"); key "*" applies to all others.
     /// </summary>
     public IReadOnlyDictionary<string, string>? Formality { get; init; }
@@ -205,6 +211,9 @@ public sealed class LanguageSummary
     public int Requests { get; set; }
     public long Characters { get; set; }
     public int FromCache { get; set; }
+
+    /// <summary>Texts filled from another resource set's translation (see <see cref="TranslationJobOptions.ReuseSources"/>).</summary>
+    public int Reused { get; set; }
 
     /// <summary>
     /// Source texts skipped because they are marked non-translatable. Target entries for them
