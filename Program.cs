@@ -24,6 +24,7 @@ using LocalizationManager.Commands;
 using LocalizationManager.Commands.Backup;
 using LocalizationManager.Commands.Cloud;
 using LocalizationManager.Commands.Config;
+using LocalizationManager.Commands.Glossary;
 using LocalizationManager.Commands.Remote;
 using Spectre.Console;
 using Spectre.Console.Cli;
@@ -167,6 +168,22 @@ app.Configure(config =>
         .WithDescription("Show DeepL account usage (characters used and limit this billing period)")
         .WithExample(new[] { "usage" })
         .WithExample(new[] { "usage", "--format", "json" });
+
+    config.AddBranch("glossary", cfg =>
+    {
+        cfg.SetDescription("Manage the DeepL glossaries lrm creates from lrm-glossary.json");
+
+        cfg.AddCommand<GlossaryListCommand>("list")
+            .WithDescription("List the glossaries on the DeepL account and whether this project uses them")
+            .WithExample(new[] { "glossary", "list" })
+            .WithExample(new[] { "glossary", "list", "--format", "json" });
+
+        cfg.AddCommand<GlossaryPruneCommand>("prune")
+            .WithDescription("Delete the lrm glossaries the glossary file no longer uses (others are never touched)")
+            .WithExample(new[] { "glossary", "prune", "--dry-run" })
+            .WithExample(new[] { "glossary", "prune", "--yes" })
+            .WithExample(new[] { "glossary", "prune", "--all" });
+    });
 
     config.AddCommand<ScanCommand>("scan")
         .WithDescription("Scan source code for localization key references and detect missing or unused keys")

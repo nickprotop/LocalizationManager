@@ -37,6 +37,32 @@ public sealed class FakeDeepLHandler : HttpMessageHandler
     public ConcurrentQueue<DeepLCall> Calls { get; } = new();
     public ConcurrentQueue<string> GlossariesCreated { get; } = new();
 
+    /// <summary>Glossaries on the fake account (v2 JSON objects), in creation order.</summary>
+    public List<JsonObject> Glossaries { get; } = new();
+
+    /// <summary>Ids of glossaries deleted through the API.</summary>
+    public ConcurrentQueue<string> GlossariesDeleted { get; } = new();
+
+    /// <summary>Creating a glossary fails with HTTP 456 once the account has this many; 0 = no limit.</summary>
+    public int GlossaryLimit { get; set; }
+
+    /// <summary>Adds a glossary to the fake account as if created earlier.</summary>
+    public JsonObject AddGlossary(string name, string source, string target, string? id = null)
+    {
+        var glossary = new JsonObject
+        {
+            ["glossary_id"] = id ?? "gloss-" + name,
+            ["name"] = name,
+            ["ready"] = true,
+            ["source_lang"] = source,
+            ["target_lang"] = target,
+            ["creation_time"] = "2026-01-01T00:00:00.000000Z",
+            ["entry_count"] = 1
+        };
+        lock (Glossaries) { Glossaries.Add(glossary); }
+        return glossary;
+    }
+
     /// <summary>(text, targetLang, call) → translated text.</summary>
     public Func<string, string, DeepLCall, string> Translate { get; set; } = (text, target, _) => $"[{target}]{text}";
 
@@ -91,24 +117,43 @@ public sealed class FakeDeepLHandler : HttpMessageHandler
 
         if (path.EndsWith("/glossaries") && request.Method == HttpMethod.Get)
         {
-            return Json(new JsonObject { ["glossaries"] = new JsonArray() });
+            lock (Glossaries)
+            {
+                return Json(new JsonObject { ["glossaries"] = new JsonArray(Glossaries.Select(g => g.DeepClone()).ToArray()) });
+            }
         }
 
         if (path.EndsWith("/glossaries") && request.Method == HttpMethod.Post)
         {
             var body = await ReadParameters(request);
             var name = body.Parameters.GetValueOrDefault("name") ?? "g";
-            GlossariesCreated.Enqueue($"{name}|{body.Get("source_lang")}|{body.Get("target_lang")}|{body.Get("entries")}");
-            return Json(new JsonObject
+            lock (Glossaries)
             {
-                ["glossary_id"] = "gloss-" + name,
-                ["name"] = name,
-                ["ready"] = true,
-                ["source_lang"] = body.Get("source_lang"),
-                ["target_lang"] = body.Get("target_lang"),
-                ["creation_time"] = "2026-01-01T00:00:00.000000Z",
-                ["entry_count"] = 1
-            });
+                if (GlossaryLimit > 0 && Glossaries.Count >= GlossaryLimit)
+                {
+                    return new HttpResponseMessage((HttpStatusCode)456)
+                    {
+                        Content = new StringContent("{\"message\":\"Quota exceeded\"}", Encoding.UTF8, "application/json")
+                    };
+                }
+            }
+            GlossariesCreated.Enqueue($"{name}|{body.Get("source_lang")}|{body.Get("target_lang")}|{body.Get("entries")}");
+            return Json(AddGlossary(name, body.Get("source_lang")!, body.Get("target_lang")!).DeepClone());
+        }
+
+        if (path.Contains("/glossaries/") && request.Method == HttpMethod.Delete)
+        {
+            var id = path[(path.LastIndexOf('/') + 1)..];
+            lock (Glossaries)
+            {
+                var removed = Glossaries.RemoveAll(g => (string?)g["glossary_id"] == id);
+                if (removed == 0)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                }
+            }
+            GlossariesDeleted.Enqueue(id);
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
         }
 
         if (!path.EndsWith("/translate"))

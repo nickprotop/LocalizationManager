@@ -4,6 +4,8 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using LocalizationManager.Core.Translation.Providers;
+using LocalizationManager.Core.Translation.Providers;
 
 namespace LocalizationManager.Core.Translation.Jobs;
 
@@ -93,11 +95,33 @@ public sealed class GlossaryFile
     /// <summary>
     /// Stable glossary name for a pair and its content. DeepL glossaries cannot be edited, so a
     /// changed term list gets a new name (and a new glossary); an unchanged one is reused.
+    /// The languages are DeepL's glossary languages (base codes: "en-US" → "en", "sv_SE" → "sv"),
+    /// so every run and every regional variant finds the same glossary.
     /// </summary>
     public static string GlossaryName(string sourceLanguage, string targetLanguage, IReadOnlyDictionary<string, string> terms)
     {
         var canonical = string.Join("\n", terms.OrderBy(t => t.Key, StringComparer.Ordinal).Select(t => $"{t.Key}\t{t.Value}"));
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)))[..12].ToLowerInvariant();
-        return $"lrm-{sourceLanguage.ToLowerInvariant()}-{targetLanguage.ToLowerInvariant()}-{hash}";
+        return $"{DeepLProvider.GlossaryFilePrefix}{GlossaryLanguage(sourceLanguage)}-{GlossaryLanguage(targetLanguage)}-{hash}";
+    }
+
+    private static string GlossaryLanguage(string code) => code.Replace('_', '-').Split('-')[0].ToLowerInvariant();
+
+    /// <summary>
+    /// Glossaries created by lrm that the glossary file no longer uses: older term lists and
+    /// languages that were removed. Glossaries not created by lrm are never selected.
+    /// </summary>
+    /// <param name="glossaries">The glossaries on the DeepL account.</param>
+    /// <param name="file">The project's glossary file, or null when it has none (every lrm glossary is unused).</param>
+    /// <param name="sourceLanguage">The project's source language.</param>
+    public static IReadOnlyList<DeepLGlossary> SelectStale(IEnumerable<DeepLGlossary> glossaries, GlossaryFile? file, string sourceLanguage)
+    {
+        var inUse = new HashSet<string>(
+            file?.Terms.Select(t => GlossaryName(sourceLanguage, t.Key, t.Value)) ?? Enumerable.Empty<string>(),
+            StringComparer.Ordinal);
+
+        return glossaries
+            .Where(g => g.Name.StartsWith(DeepLProvider.GlossaryFilePrefix, StringComparison.Ordinal) && !inUse.Contains(g.Name))
+            .ToList();
     }
 }

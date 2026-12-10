@@ -9,6 +9,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using DeepL;
+using DeepL.Model;
 
 namespace LocalizationManager.Core.Translation.Providers;
 
@@ -201,15 +202,98 @@ public class DeepLProvider : ITranslationProvider, ITranslationProviderFeatures
             }
 
             await _rateLimiter.WaitAsync(cancellationToken);
-            var created = await _translator.CreateGlossaryAsync(
-                name, source, target, new GlossaryEntries(entries), cancellationToken);
-            return created.GlossaryId;
+            try
+            {
+                var created = await _translator.CreateGlossaryAsync(
+                    name, source, target, new GlossaryEntries(entries), cancellationToken);
+                return created.GlossaryId;
+            }
+            catch (QuotaExceededException ex)
+            {
+                throw await ExplainGlossaryRefusalAsync(name, ex, cancellationToken);
+            }
         }
         catch (Exception ex) when (ex is not TranslationException)
         {
             throw MapException(ex);
         }
     }
+
+    /// <summary>Lists the glossaries on the DeepL account (lrm's and any others).</summary>
+    public async Task<IReadOnlyList<DeepLGlossary>> ListGlossariesAsync(CancellationToken cancellationToken = default)
+    {
+        EnsureConfigured();
+        try
+        {
+            var glossaries = await WithRetriesAsync(() => _translator!.ListGlossariesAsync(cancellationToken), cancellationToken);
+            return glossaries.Select(ToGlossary).ToList();
+        }
+        catch (Exception ex) when (ex is not TranslationException)
+        {
+            throw MapException(ex);
+        }
+    }
+
+    /// <summary>Deletes a glossary from the DeepL account.</summary>
+    public async Task DeleteGlossaryAsync(string glossaryId, CancellationToken cancellationToken = default)
+    {
+        EnsureConfigured();
+        try
+        {
+            await WithRetriesAsync(async () =>
+            {
+                await _translator!.DeleteGlossaryAsync(glossaryId, cancellationToken);
+                return true;
+            }, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not TranslationException)
+        {
+            throw MapException(ex);
+        }
+    }
+
+    private static DeepLGlossary ToGlossary(GlossaryInfo g) => new(
+        g.GlossaryId, g.Name, g.SourceLanguageCode.ToLowerInvariant(), g.TargetLanguageCode.ToLowerInvariant(),
+        g.EntryCount, g.CreationTime);
+
+    /// <summary>
+    /// DeepL answers a refused glossary creation with HTTP 456 ("quota exceeded") both when the
+    /// character limit is reached and when the account has as many glossaries as it may keep.
+    /// Asks DeepL which one it is and says how to fix it.
+    /// </summary>
+    private async Task<TranslationException> ExplainGlossaryRefusalAsync(string name, Exception ex, CancellationToken cancellationToken)
+    {
+        DeepLUsage? usage = null;
+        IReadOnlyList<DeepLGlossary>? glossaries = null;
+        try { usage = await GetUsageAsync(cancellationToken); } catch (TranslationException) { }
+        try { glossaries = await ListGlossariesAsync(cancellationToken); } catch (TranslationException) { }
+
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        string message;
+        if (usage is { AnyLimitReached: true })
+        {
+            message = $"DeepL refused to create glossary '{name}': the character limit of this billing period is reached " +
+                      $"({usage.CharacterCount?.ToString("N0", inv)} of {usage.CharacterLimit?.ToString("N0", inv)} characters used). " +
+                      "Wait for the next billing period or upgrade the DeepL plan (lrm usage shows the numbers).";
+        }
+        else
+        {
+            var count = glossaries?.Count;
+            var ours = glossaries?.Count(g => g.Name.StartsWith(GlossaryFilePrefix, StringComparison.Ordinal));
+            var characters = usage?.CharacterLimit is { } limit
+                ? $" although only {usage.CharacterCount?.ToString("N0", inv)} of {limit.ToString("N0", inv)} characters are used"
+                : "";
+            var onAccount = count is { } n ? $" ({n} glossaries on the account, {ours} created by lrm)" : "";
+            message = $"DeepL refused to create glossary '{name}' (HTTP 456, quota exceeded){characters}: the account has reached " +
+                      $"its limit on the number of glossaries{onAccount}. Delete glossaries lrm no longer uses with " +
+                      "'lrm glossary prune' (see 'lrm glossary list'), or delete others in your DeepL account.";
+        }
+
+        return new TranslationException(TranslationErrorCode.QuotaExceeded, message, Name, isRetryable: false, ex);
+    }
+
+    /// <summary>Names of glossaries lrm creates start with this.</summary>
+    public const string GlossaryFilePrefix = "lrm-";
 
     private async Task<IReadOnlyList<TranslationResponse>> TranslateChunkAsync(
         IReadOnlyList<TranslationRequest> chunk,
@@ -529,3 +613,12 @@ public class DeepLProvider : ITranslationProvider, ITranslationProviderFeatures
 /// <param name="CharacterLimit">Character limit (null if not reported).</param>
 /// <param name="AnyLimitReached">True if any limit is reached.</param>
 public record DeepLUsage(long? CharacterCount, long? CharacterLimit, bool AnyLimitReached);
+
+/// <summary>A glossary on the DeepL account.</summary>
+/// <param name="Id">DeepL glossary id.</param>
+/// <param name="Name">Glossary name (lrm's start with "lrm-").</param>
+/// <param name="SourceLanguage">Source language (lowercase, e.g. "en").</param>
+/// <param name="TargetLanguage">Target language (lowercase, e.g. "sv").</param>
+/// <param name="EntryCount">Number of terms.</param>
+/// <param name="CreatedAt">When it was created, if known.</param>
+public record DeepLGlossary(string Id, string Name, string SourceLanguage, string TargetLanguage, int EntryCount, DateTime? CreatedAt);
