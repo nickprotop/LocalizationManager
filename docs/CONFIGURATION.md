@@ -477,6 +477,7 @@ translations/
 | `ContextMode` | string | `"auto"` | DeepL context: `auto` (short/commented/plural texts get their own request with key name, comment and file name), `always`, `file` (shared context only, maximum batching), `off` |
 | `ContextFile` | string | `null` | Context file: JSON `{ "project": "...", "keys": { "key": "note" } }` or plain text. Relative to lrm.json. Default: `lrm-context.json` if it exists |
 | `GlossaryFile` | string | `null` | Glossary: JSON `{ "doNotTranslate": [...], "terms": { "de": { "habit": "Gewohnheit" } } }`. Relative to lrm.json. Default: `lrm-glossary.json` if it exists |
+| `DoNotTranslateKeys` | string[] | `null` | Keys never translated, in any format: names or globs with `*` and `?`, e.g. `["date_*"]` (formats without `translatable="false"`, such as resx). A `notranslate` word in a key's comment does the same |
 | `AIProviders.DeepL.RateLimitPerMinute` | int | `300` | DeepL requests per minute (each request carries up to 50 texts) |
 | `UseSecureCredentialStore` | bool | `false` | Enable encrypted credential storage for API keys |
 | `ApiKeys` | object | `null` | Translation provider API keys (see below) |

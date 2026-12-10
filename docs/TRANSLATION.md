@@ -793,7 +793,8 @@ wait). The error appears only when a batch still fails after `Translation.MaxRet
 
 ### "Quota exceeded" Error
 
-**Problem**: API usage quota exhausted.
+**Problem**: API usage quota exhausted. For a "No glossary for en → sv" warning, see
+[Glossary](#glossary): DeepL uses the same error for its limit on the number of glossaries.
 
 **Solution**:
 1. Check your API usage in provider dashboard
@@ -1066,6 +1067,23 @@ left exactly as it is, for example a date pattern with a different word order:
 
 A target file that holds only such overrides is not rewritten at all.
 
+Formats without `translatable="false"` (resx, JSON, iOS) mark keys in one of two ways, and
+Android can use them too:
+
+- `Translation.DoNotTranslateKeys` in `lrm.json`: key names or globs with `*` and `?`
+  (case-insensitive), e.g. java.time date patterns that must not become Swedish words:
+
+  ```json
+  "Translation": { "DoNotTranslateKeys": ["date_*", "*_pattern"] }
+  ```
+
+- the word `notranslate` in the key's comment (`<comment>notranslate</comment>` in a .resx,
+  also `NoTranslate: java.time pattern` or `[notranslate]`). Other words containing it, such as
+  "no translation memory", do not count.
+
+Such keys are counted as non-translatable and handled like the Android ones above: not sent, not
+created in a target file, and an existing target entry is left alone.
+
 ### Placeholders
 
 Placeholders are protected and verified:
@@ -1097,7 +1115,11 @@ Letters count as glued only in scripts that separate words with spaces (Latin, G
 in Chinese or Japanese a character right after a number is normal.
 
 A text that fails the check is sent once more **on its own** (DeepL loses ignored tags more often
-in large batches). If it still fails, it is **not written**: it is listed by key at the end
+in large batches), with stronger protection: the spaces next to each placeholder go inside its
+tag (`<x>%1$d </x>days left`), so DeepL cannot glue a word onto the placeholder (`%1$da`,
+`{0}t`). After the retry such a space is dropped where the translation does not need it: at the
+start or end of the text, next to a space the translation already has, and before punctuation.
+If it still fails, it is **not written**: it is listed by key at the end
 (and under `failures` with `--format json`), and the command exits with 1; rerun to try it
 again. Failed translations are not cached. Texts that consist only of placeholders
 (`%1$d / %2$d`) are copied without an API call.
@@ -1111,6 +1133,20 @@ terms, case and spacing) are listed by key as **possibly untranslated**, for exa
 `possiblyUntranslated`. Texts of a single character and same-language targets (`en` → `en-GB`)
 are not reported.
 
+### Whitespace
+
+Machine translation tends to collapse double spaces, use non-breaking spaces and trim the ends.
+The source's whitespace is written back:
+
+- at the start and end of the text (`" Next "` stays `" Nästa "`)
+- around separators that stand alone (`·`, `|`, `—`, `•`) and around placeholders, when the
+  translation kept the same separator or placeholder with whitespace on that side:
+  `Today  ·  %1$s` → `Idag  ·  %1$s`, not `Idag · %1$s`
+
+Whitespace the translation chose itself is kept: other words, another separator
+(`Saved  ·  {0}` → `Sparat • {0}`), or its own typography such as the narrow space before a
+French colon.
+
 ### Android escaping
 
 Written files are valid for aapt2:
@@ -1121,7 +1157,10 @@ Written files are valid for aapt2:
   straight quotes in new translations are converted to that style instead
   (`L'app è "pronta"` → `L’app è “pronta”`); placeholders and tag attributes are not touched
 - a leading `@` or `?` is escaped (`\@`, `\?`), elsewhere they are left alone
-- leading, trailing and repeated spaces are written as ` `
+- leading, trailing and repeated spaces are written as `\u0020`, except in strings written as
+  one double-quoted string (`", "`, `"Today  ·  %1$s"`): that form is kept, in existing
+  translations and for translations of a quoted source string, with spaces and `'` as they are
+  inside the quotes and only `"`, `\`, line breaks and tabs escaped
 - inline markup (`<b>`, `<xliff:g>`) stays markup; `xmlns:xliff` / `xmlns:tools` are declared
   only when an entry in that file uses them
 - `tools:ignore` of a source string is a lint setting for the source file and is not copied into
@@ -1173,10 +1212,49 @@ instead of failing the request.
   is needed to …") is retried on its own and, if that fails too, reported by key and not
   written.
 - `terms`: per target language, source term → target term. With DeepL, a glossary is created for
-  each language pair and used for the run. The glossary name contains a hash of the terms, so an
-  unchanged glossary is reused and an edited one creates a new one. Glossaries need a source
-  language (`--source-language` or `DefaultLanguageCode`). Old `lrm-…` glossaries are not
-  deleted automatically; remove them in your DeepL account if you edit terms often.
+  each language pair and used for the run. Its name is `lrm-<source>-<target>-<hash of the terms>`
+  with DeepL's glossary languages (`en-US` → `en`, `sv-SE` → `sv`), so every run with unchanged
+  terms reuses the same glossary and an edited term list creates a new one. Glossaries need a
+  source language (`--source-language` or `DefaultLanguageCode`).
+
+DeepL keeps a limited number of glossaries per account and answers a refused glossary with
+"quota exceeded" (HTTP 456) whether the glossary count or the character limit was hit. lrm asks
+DeepL which one it is, translates without the glossary, and says so:
+
+- **glossary count**: the warning gives the number of glossaries on the account and how many lrm
+  created. Delete the ones no longer used:
+
+  ```bash
+  lrm glossary list               # every glossary: in use / unused / not lrm
+  lrm glossary prune --dry-run    # what would be deleted
+  lrm glossary prune              # delete lrm glossaries the glossary file no longer uses
+  lrm glossary prune --all        # delete every lrm glossary (recreated on the next run)
+  ```
+
+  `prune` deletes only glossaries whose name starts with `lrm-` and that the current
+  `lrm-glossary.json` does not produce (older term lists, removed languages); glossaries made
+  elsewhere are never touched. If several projects share one DeepL key, a glossary another
+  project uses is recreated on that project's next run.
+- **characters**: the character limit of the billing period is reached (`lrm usage` shows it);
+  wait for the next period or upgrade the plan.
+
+### Reusing translations from another resource set
+
+An Android app and its web front end (`.resx`) often share many texts. `--reuse-from <folder>`
+fills a missing text from the other set's existing translation of the **identical** source
+text, without a request, so only new texts cost characters:
+
+```bash
+lrm translate --path app/src/main/res --files all --target-languages sv \
+  --reuse-from ../web/Resources
+```
+
+- any format: the folder's format is detected (all files for Android/iOS); repeat the option for
+  several folders
+- the target language matches exactly, otherwise by base language (`sv-SE` for `sv`)
+- a source text translated differently in several places takes its most common translation
+- reused texts pass the same placeholder check and are counted in the summary (`reused` in
+  JSON); `--dry-run` leaves them out of the characters to send
 
 ## Best Practices
 
