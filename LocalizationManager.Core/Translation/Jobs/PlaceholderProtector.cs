@@ -148,19 +148,42 @@ public sealed class PlaceholderProtector
     /// <summary>
     /// Converts text into the protected XML form.
     /// </summary>
-    public string Protect(string text)
+    /// <param name="text">The source text.</param>
+    /// <param name="padPlaceholders">
+    /// Stronger form for a retry: the spaces next to a placeholder go inside its tag
+    /// ("&lt;x&gt;%1$d &lt;/x&gt;days"), so the provider cannot glue a word onto the placeholder.
+    /// <see cref="Restore"/> drops such a space where the translation does not need it.
+    /// </param>
+    public string Protect(string text, bool padPlaceholders = false)
     {
         var sb = new StringBuilder();
         var last = 0;
         foreach (var span in FindSpans(text))
         {
-            sb.Append(EscapeXml(text[last..span.Start]));
-            sb.Append("<x>").Append(EscapeXml(span.Value)).Append("</x>");
-            last = span.End;
+            var start = span.Start;
+            var end = span.End;
+            if (padPlaceholders && IsPlaceholder(span.Core))
+            {
+                while (start > last && IsHorizontalSpace(text[start - 1]))
+                {
+                    start--;
+                }
+                while (end < text.Length && IsHorizontalSpace(text[end]))
+                {
+                    end++;
+                }
+            }
+
+            sb.Append(EscapeXml(text[last..start]));
+            sb.Append("<x>").Append(EscapeXml(text[start..end])).Append("</x>");
+            last = end;
         }
         sb.Append(EscapeXml(text[last..]));
         return sb.ToString();
     }
+
+    /// <summary>Spaces within a line (not line breaks or tabs, which are protected tokens).</summary>
+    internal static bool IsHorizontalSpace(char c) => c is ' ' or '\u00A0' or '\u202F' or '\u2007' or '\u2009';
 
     /// <summary>
     /// Applies <paramref name="transform"/> to the text between protected tokens and keeps the
@@ -208,8 +231,8 @@ public sealed class PlaceholderProtector
                 return null;
             }
             sb.Append(WebUtility.HtmlDecode(outside));
-            sb.Append(WebUtility.HtmlDecode(match.Groups[1].Value));
             last = match.Index + match.Length;
+            sb.Append(Unpad(WebUtility.HtmlDecode(match.Groups[1].Value), sb, WebUtility.HtmlDecode(translatedXml[last..])));
         }
 
         var tail = translatedXml[last..];
@@ -219,6 +242,33 @@ public sealed class PlaceholderProtector
         }
         sb.Append(WebUtility.HtmlDecode(tail));
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// A padded placeholder (see <see cref="Protect"/>) keeps its spaces only where the
+    /// translation needs them: not at the start or end of the text, not next to a space the
+    /// translation already has, and not before punctuation.
+    /// </summary>
+    private static string Unpad(string content, StringBuilder before, string after)
+    {
+        var core = content.Trim(' ', '\u00A0', '\u202F', '\u2007', '\u2009');
+        if (core.Length == 0 || core.Length == content.Length)
+        {
+            return content; // not padded (line breaks and tabs are tokens of their own)
+        }
+
+        var leading = content[..content.IndexOf(core, StringComparison.Ordinal)];
+        var trailing = content[(leading.Length + core.Length)..];
+
+        if (before.Length == 0 || char.IsWhiteSpace(before[^1]) || before[^1] is '(' or '[' or '{' or '«' or '“' or '„' or '"')
+        {
+            leading = "";
+        }
+        if (after.Length == 0 || char.IsWhiteSpace(after[0]) || after[0] is '.' or ',' or ';' or ':' or '!' or '?' or ')' or ']' or '}' or '»' or '”' or '"' or '…')
+        {
+            trailing = "";
+        }
+        return leading + core + trailing;
     }
 
     /// <summary>

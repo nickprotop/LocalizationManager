@@ -490,7 +490,8 @@ public sealed class TranslationJobRunner
 
     /// <summary>
     /// Texts whose translation lost or changed a placeholder or protected term are sent once more,
-    /// each in a request of its own (DeepL drops ignored tags more often in larger batches).
+    /// each in a request of its own (DeepL drops ignored tags more often in larger batches), with
+    /// the spaces next to each placeholder inside its tag so no word can be glued onto it.
     /// </summary>
     private async Task RetryFailedAloneAsync(List<TranslationUnit> batch, LanguageSummary summary, CancellationToken cancellationToken)
     {
@@ -501,6 +502,11 @@ public sealed class TranslationJobRunner
                 continue;
             }
 
+            if (unit.Request.ProtectedXml)
+            {
+                unit.Request = WithText(unit.Request, _protector.Protect(unit.SourceText, padPlaceholders: true));
+            }
+
             var response = (await _provider.TranslateBatchAsync(new[] { unit.Request }, cancellationToken))[0];
             summary.Requests++;
             summary.Characters += unit.Request.SourceText.Length;
@@ -508,6 +514,19 @@ public sealed class TranslationJobRunner
             unit.Response = response;
         }
     }
+
+    private static TranslationRequest WithText(TranslationRequest r, string text) => new()
+    {
+        SourceText = text,
+        SourceLanguage = r.SourceLanguage,
+        SourceLanguageName = r.SourceLanguageName,
+        TargetLanguage = r.TargetLanguage,
+        TargetLanguageName = r.TargetLanguageName,
+        Context = r.Context,
+        Formality = r.Formality,
+        GlossaryId = r.GlossaryId,
+        ProtectedXml = r.ProtectedXml
+    };
 
     /// <summary>The restored translation of a unit and, if it cannot be written, why.</summary>
     private (string? Text, string? Problem) Evaluate(TranslationUnit unit)
@@ -710,7 +729,7 @@ public sealed class TranslationJobRunner
         public required ResourceEntry Source { get; init; }
         public string? PluralCategory { get; init; }
         public required string SourceText { get; init; }
-        public required TranslationRequest Request { get; init; }
+        public required TranslationRequest Request { get; set; }
         public bool NeedsApi { get; init; } = true;
         public string? RawResult { get; set; }
 

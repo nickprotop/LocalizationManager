@@ -178,10 +178,11 @@ public class PlaceholderProtectionJobTests : IDisposable
     public async Task RunAsync_TranslationLosesPlaceholder_IsReportedAndNotWritten()
     {
         WriteSource();
-        // Simulate a provider that drops the second placeholder and the line break
+        // Simulate a provider that drops the second placeholder and the line break (also in the
+        // retry, where the spaces next to a placeholder are inside its tag)
         var handler = new FakeDeepLHandler
         {
-            Translate = (text, target, _) => Regex.Replace(text, "<x>(%2\\$d|\n)</x>", "")
+            Translate = (text, target, _) => Regex.Replace(text, "<x> *(%2\\$d|\n) *</x>", "")
         };
 
         var result = await new TranslationJobRunner(FakeDeepLHandler.CreateProvider(handler))
