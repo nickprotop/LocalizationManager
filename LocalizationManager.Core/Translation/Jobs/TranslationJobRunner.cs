@@ -575,6 +575,11 @@ public sealed class TranslationJobRunner
             lock (_cacheLock) { _cache.Store(unit.Request, unit.Response); }
         }
 
+        if (unit.NeedsApi)
+        {
+            text = WhitespaceRestorer.Restore(unit.SourceText, text!, _protector);
+        }
+
         var target = unit.Target;
         if (target.Quotes != null)
         {
@@ -604,6 +609,9 @@ public sealed class TranslationJobRunner
         {
             entry.Value = text;
         }
+
+        // Android: a source written as "…" (to keep its spaces) is written the same way
+        entry.QuotedValue |= unit.Source.QuotedValue;
 
         target.Dirty = true;
         target.File.IsModified = true;

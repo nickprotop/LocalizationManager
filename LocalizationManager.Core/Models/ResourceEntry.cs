@@ -62,6 +62,12 @@ public class ResourceEntry
     public string? SourcePluralText { get; set; }
 
     /// <summary>
+    /// Android: the value is written as a double-quoted string ("…"), aapt's form that keeps
+    /// spaces as they are. Read from the file and kept when it is written back.
+    /// </summary>
+    public bool QuotedValue { get; set; }
+
+    /// <summary>
     /// Source text for this entry (PO format: msgid).
     /// For PO format, this contains the msgid which is the untranslated source text.
     /// For other formats, this is typically populated with the Value from the default language file.

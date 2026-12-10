@@ -240,7 +240,7 @@ public partial class AndroidResourceWriter : IResourceWriter
     {
         var element = new XElement("string",
             new XAttribute("name", entry.Key),
-            AndroidStringEscaper.ToNodes(entry.Value ?? ""));
+            AndroidStringEscaper.ToNodes(entry.Value ?? "", entry.QuotedValue));
 
         AddAttributesFromMarkers(element, entry.Comment);
         root.Add(element);
@@ -282,7 +282,7 @@ public partial class AndroidResourceWriter : IResourceWriter
                 {
                     element.Add(new XElement("item",
                         new XAttribute("quantity", category),
-                        AndroidStringEscaper.ToNodes(value)));
+                        AndroidStringEscaper.ToNodes(value, entry.QuotedValue)));
                 }
             }
         }

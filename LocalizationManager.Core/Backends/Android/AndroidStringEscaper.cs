@@ -119,11 +119,66 @@ public static class AndroidStringEscaper
     }
 
     /// <summary>
+    /// True when the raw element text is one double-quoted string ("…"), aapt's form that keeps
+    /// whitespace as written.
+    /// </summary>
+    public static bool IsQuoted(string rawText)
+    {
+        var text = rawText.Trim(' ', '\t', '\n', '\r');
+        if (text.Length < 2 || text[0] != '"' || text[^1] != '"')
+        {
+            return false;
+        }
+
+        // No unescaped quote in between, and the closing quote is not escaped
+        for (var i = 1; i < text.Length - 1; i++)
+        {
+            if (text[i] == '\\')
+            {
+                i++;
+                if (i == text.Length - 1)
+                {
+                    return false;
+                }
+            }
+            else if (text[i] == '"')
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Escapes plain text as a double-quoted Android string: inside the quotes spaces and
+    /// apostrophes are kept as they are; backslash, double quote, line break and tab are escaped.
+    /// </summary>
+    public static string EscapeQuoted(string value)
+    {
+        var sb = new StringBuilder(value.Length + 4).Append('"');
+        foreach (var c in value)
+        {
+            switch (c)
+            {
+                case '\\': sb.Append(@"\\"); break;
+                case '"': sb.Append("\\\""); break;
+                case '\n': sb.Append(@"\n"); break;
+                case '\t': sb.Append(@"\t"); break;
+                case '\r': break;
+                default: sb.Append(c); break;
+            }
+        }
+        return sb.Append('"').ToString();
+    }
+
+    /// <summary>
     /// Builds the content nodes of a string/item element. Values that contain inline markup
     /// (&lt;b&gt;, &lt;xliff:g&gt;, …) are written as XML with only their text escaped; all other
     /// values become a single escaped text node.
     /// </summary>
-    public static IEnumerable<XNode> ToNodes(string value)
+    /// <param name="value">The text.</param>
+    /// <param name="quoted">Write plain text as a double-quoted string (see <see cref="EscapeQuoted"/>).</param>
+    public static IEnumerable<XNode> ToNodes(string value, bool quoted = false)
     {
         if (string.IsNullOrEmpty(value))
         {
@@ -136,7 +191,7 @@ public static class AndroidStringEscaper
             return nodes;
         }
 
-        return new XNode[] { new XText(Escape(value)) };
+        return new XNode[] { new XText(quoted ? EscapeQuoted(value) : Escape(value)) };
     }
 
     private static bool TryParseMarkup(string value, out List<XNode> nodes)

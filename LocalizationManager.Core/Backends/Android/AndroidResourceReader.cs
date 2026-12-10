@@ -135,7 +135,8 @@ public class AndroidResourceReader : IResourceReader
         {
             Key = name,
             Value = value,
-            Comment = AddAttributeMarkers(element, pendingComment)
+            Comment = AddAttributeMarkers(element, pendingComment),
+            QuotedValue = IsQuoted(element)
         };
     }
 
@@ -174,7 +175,8 @@ public class AndroidResourceReader : IResourceReader
             Value = defaultValue,
             Comment = AddAttributeMarkers(element, pendingComment),
             IsPlural = true,
-            PluralForms = pluralForms
+            PluralForms = pluralForms,
+            QuotedValue = element.Elements("item").All(IsQuoted)
         };
     }
 
@@ -249,6 +251,9 @@ public class AndroidResourceReader : IResourceReader
     /// Reads and unescapes an element's content. Content with child elements or CDATA is markup:
     /// tags are kept verbatim and only the text between them is unescaped.
     /// </summary>
+    private static bool IsQuoted(XElement element)
+        => !element.HasElements && AndroidStringEscaper.IsQuoted(element.Value);
+
     private static string ReadValue(XElement element)
     {
         var isMarkup = element.HasElements || element.Nodes().OfType<XCData>().Any();
